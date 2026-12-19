@@ -7,6 +7,7 @@ import { ChannelsService } from './channels.service';
 import { ComposerService } from './composer.service';
 import { ContactsService } from './contacts.service';
 import { ConversationsService } from './conversations.service';
+import { CroQueue } from './cro.queue';
 import { DevController } from './dev.controller';
 import { DispatcherService } from './dispatcher.service';
 import { EventsService } from './events.service';
@@ -52,6 +53,7 @@ const env = getEnv();
     { provide: WHATSAPP_PROVIDER, useFactory: () => createWhatsappProvider(getEnv()) },
     { provide: SNS_VERIFIER, useFactory: () => new SnsVerifier() },
     SendQueue,
+    CroQueue,
     SuppressionService,
     ChannelsService,
     ComposerService,
@@ -65,6 +67,6 @@ const env = getEnv();
     ContactsService,
     PublicService,
   ],
-  exports: [SuppressionService, ConversationsService, SendQueue, EventsService],
+  exports: [SuppressionService, ConversationsService, SendQueue, CroQueue, EventsService, ChannelsService, EMAIL_PROVIDER, ComposerService],
 })
 export class MessagingModule {}

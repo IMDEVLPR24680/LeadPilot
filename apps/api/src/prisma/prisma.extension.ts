@@ -11,6 +11,10 @@ export const ENCRYPTED_FIELDS: Record<string, readonly string[]> = {
   Contact: ['name', 'email', 'phoneE164'],
   Message: ['body'],
   ProviderEvent: ['payload'],
+  Conversation: ['aiDraft'],
+  CrmLead: ['handoverSummary', 'notes'],
+  CrmNote: ['body'],
+  CrmConnector: ['config'],
 };
 
 /** Never written to audit_logs in clear. Encrypted fields are added automatically. */
@@ -82,7 +86,7 @@ export function decryptDeep<T>(crypto: FieldCrypto, value: T): T {
   return value;
 }
 
-/** Makes a value safe for audit_logs: redacts secrets/PII and turns BigInt into strings. */
+/** Makes a value safe for audit_logs: redacts secrets/PII and turns BigInt and Decimal into strings. */
 export function redactForAudit(model: string, value: unknown): Prisma.InputJsonValue | undefined {
   if (value === undefined || value === null) return undefined;
   const encrypted = new Set(ENCRYPTED_FIELDS[model] ?? []);
@@ -90,6 +94,7 @@ export function redactForAudit(model: string, value: unknown): Prisma.InputJsonV
   const walk = (v: unknown, key?: string): unknown => {
     if (key && (ALWAYS_REDACT.has(key) || encrypted.has(key))) return v === null || v === undefined ? v : '[redacted]';
     if (typeof v === 'bigint') return v.toString();
+    if (Prisma.Decimal.isDecimal(v)) return (v as Prisma.Decimal).toString();
     if (v instanceof Date) return v.toISOString();
     if (Array.isArray(v)) return v.map((x) => walk(x));
     if (v && typeof v === 'object') {

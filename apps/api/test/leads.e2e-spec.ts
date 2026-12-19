@@ -217,9 +217,13 @@ describe('leads API', () => {
     expect(list.body.total).toBeGreaterThan(0);
     const id = list.body.items[0].id;
     expect((await viewer.send('patch', `/leads/${id}`, { city: 'X' })).status).toBe(403);
-    const mine = await sales.get('/leads');
+    // Sales staff see exactly the companies with a qualified lead assigned to them (P4).
+    const mine = await sales.get('/leads?pageSize=200');
     expect(mine.status).toBe(200);
-    expect(mine.body.total).toBe(0);
+    const me = (await sales.get('/auth/me')).body.id as string;
+    const assigned = await db.company.count({ where: { crmLeads: { some: { assignedToId: me } } } });
+    expect(mine.body.total).toBe(assigned);
+    expect(mine.body.total).toBeLessThan(list.body.total);
   });
 
   it('rejects an edit that would duplicate another lead', async () => {

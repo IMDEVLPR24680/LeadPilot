@@ -1,4 +1,4 @@
-import { Test } from '@nestjs/testing';
+import { Test, type TestingModuleBuilder } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { API_PREFIX, COOKIES, CSRF_HEADER } from '@leadpilot/shared';
@@ -6,8 +6,8 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/setup';
 import { totp } from '../src/auth/totp';
 
-export async function createTestApp(): Promise<NestExpressApplication> {
-  const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+export async function createTestApp(override: (b: TestingModuleBuilder) => TestingModuleBuilder = (b) => b): Promise<NestExpressApplication> {
+  const moduleRef = await override(Test.createTestingModule({ imports: [AppModule] })).compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>({ logger: ['error'], rawBody: true });
   configureApp(app);
   await app.init();

@@ -81,8 +81,20 @@ test.describe.serial('campaign manager works the lead database', () => {
 
 test('sales staff only see leads assigned to them, and no data requests page', async ({ page }) => {
   await login(page, 'sales.textile@leadpilot.local');
+  // Their leads are the companies of the qualified leads assigned to them (P4).
+  await page.goto('/qualified-leads');
+  await expect(page.getByRole('heading', { name: 'Qualified leads' })).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  const companies = new Set((await page.getByTestId('crm-row').getByRole('link').allTextContents()).map((t) => t.trim()));
   await page.goto('/leads');
-  await expect(page.getByText('No leads match these filters.')).toBeVisible();
+  if (companies.size === 0) {
+    await expect(page.getByText('No leads match these filters.')).toBeVisible();
+  } else {
+    await expect(page.getByTestId('lead-row')).toHaveCount(Math.min(companies.size, 25));
+    for (const row of await page.getByTestId('lead-row').allTextContents()) {
+      expect([...companies].some((c) => row.includes(c))).toBe(true);
+    }
+  }
   await page.goto('/privacy');
   await expect(page.getByTestId('forbidden')).toBeVisible();
 });

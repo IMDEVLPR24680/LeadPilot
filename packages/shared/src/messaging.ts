@@ -292,6 +292,8 @@ export interface RecipientItem {
 export const conversationListQuerySchema = paginationQuerySchema.extend({
   channel: z.enum(SEND_CHANNELS).optional(),
   status: z.enum(CONVERSATION_STATUSES).optional(),
+  /** Only conversations with an AI draft waiting for review. */
+  drafts: z.enum(['true', 'false']).optional(),
 });
 
 export const conversationReplySchema = z
@@ -313,6 +315,10 @@ export interface ConversationListItem {
   lastInboundAt: string | null;
   waWindowExpiresAt: string | null;
   assignedAgent: 'cro' | 'user';
+  assignedUser: { id: string; name: string } | null;
+  escalationReason: string | null;
+  score: number | null;
+  hasDraft: boolean;
 }
 
 export interface MessageItem {
@@ -332,6 +338,9 @@ export interface ConversationDetail extends ConversationListItem {
   messages: MessageItem[];
   suppressed: boolean;
   waOptInStatus: OptInStatusValue;
+  draft: import('./cro').AiDraft | null;
+  qualification: import('./cro').QualificationItem | null;
+  crmLeadId: string | null;
 }
 
 // ── Suppression ──────────────────────────────────────────────────────────────

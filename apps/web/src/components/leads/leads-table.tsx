@@ -220,7 +220,7 @@ export function LeadsTable({ mode }: { mode: 'all' | 'review' }) {
           </THead>
           <TBody>
             {leads.data?.items.map((l) => (
-              <TR key={l.id} className="cursor-pointer hover:bg-muted/40" onClick={() => setOpenId(l.id)}>
+              <TR key={l.id} className="cursor-pointer hover:bg-muted/40" onClick={() => setOpenId(l.id)} data-testid="lead-row">
                 <TD onClick={(e) => e.stopPropagation()}>
                   <input
                     type="checkbox"

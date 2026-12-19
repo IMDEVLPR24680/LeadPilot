@@ -41,16 +41,18 @@ model User {
   updatedAt          DateTime   @updatedAt @map("updated_at")
   deletedAt          DateTime?  @map("deleted_at")
 
-  role            Role              @relation(fields: [roleId], references: [id])
-  groups          UserGroup[]
-  sessions        Session[]
-  twofa           TwofaSecret?
-  passwordHistory PasswordHistory[]
-  ownedCampaigns  Campaign[]        @relation("CampaignOwner")
-  assignedLeads   CrmLead[]         @relation("LeadAssignee")
-  conversations   Conversation[]    @relation("ConversationUser")
-  notifications   Notification[]
-  extractionJobs  ExtractionJob[]   @relation("JobCreator")
+  role              Role              @relation(fields: [roleId], references: [id])
+  groups            UserGroup[]
+  sessions          Session[]
+  twofa             TwofaSecret?
+  passwordHistory   PasswordHistory[]
+  ownedCampaigns    Campaign[]        @relation("CampaignOwner")
+  assignedLeads     CrmLead[]         @relation("LeadAssignee")
+  conversations     Conversation[]    @relation("ConversationUser")
+  notifications     Notification[]
+  extractionJobs    ExtractionJob[]   @relation("JobCreator")
+  crmNotes          CrmNote[]
+  knowledgeApproved KnowledgeItem[]   @relation("KnowledgeApprover")
 
   @@index([roleId])
   @@map("users")
@@ -208,6 +210,7 @@ model Industry {
   companies Company[]
   templates Template[]
   groups    Group[]
+  knowledge KnowledgeItem[]
 
   @@map("industries")
 }
@@ -584,6 +587,14 @@ model Conversation {
   lastInboundAt       DateTime?          @map("last_inbound_at")
   lastMessageAt       DateTime?          @map("last_message_at")
   campaignId          String?            @map("campaign_id") @db.Uuid
+  /// Why the agent stopped and asked for a person.
+  escalationReason    String?            @map("escalation_reason")
+  aiTurns             Int                @default(0) @map("ai_turns")
+  /// Review mode: the agent's suggested reply and action, waiting for staff (encrypted JSON).
+  aiDraft             String?            @map("ai_draft")
+  aiDisclosed         Boolean            @default(false) @map("ai_disclosed")
+  /// The agent has answered every inbound message up to this time.
+  aiAnsweredThrough   DateTime?          @map("ai_answered_through")
   createdAt           DateTime           @default(now()) @map("created_at")
   updatedAt           DateTime           @updatedAt @map("updated_at")
 
@@ -612,20 +623,21 @@ enum AgentKind {
 }
 
 model Message {
-  id             String    @id @default(uuid()) @db.Uuid
-  conversationId String    @map("conversation_id") @db.Uuid
-  direction      Direction
+  id              String    @id @default(uuid()) @db.Uuid
+  conversationId  String    @map("conversation_id") @db.Uuid
+  direction       Direction
   /// @encrypted
-  body           String
-  providerMsgId  String?   @unique @map("provider_msg_id")
+  body            String
+  providerMsgId   String?   @unique @map("provider_msg_id")
   /// queued | sent | delivered | read | failed | received
-  status         String?
-  aiGenerated    Boolean   @default(false) @map("ai_generated")
-  templateId     String?   @map("template_id") @db.Uuid
-  campaignId     String?   @map("campaign_id") @db.Uuid
-  sentById       String?   @map("sent_by_id") @db.Uuid
-  error          String?
-  createdAt      DateTime  @default(now()) @map("created_at")
+  status          String?
+  aiGenerated     Boolean   @default(false) @map("ai_generated")
+  templateId      String?   @map("template_id") @db.Uuid
+  campaignId      String?   @map("campaign_id") @db.Uuid
+  sentById        String?   @map("sent_by_id") @db.Uuid
+  qualificationId String?   @map("qualification_id") @db.Uuid
+  error           String?
+  createdAt       DateTime  @default(now()) @map("created_at")
 
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   template     Template?    @relation(fields: [templateId], references: [id], onDelete: SetNull)
@@ -641,17 +653,26 @@ enum Direction {
 }
 
 model Qualification {
-  id             String   @id @default(uuid()) @db.Uuid
-  conversationId String   @map("conversation_id") @db.Uuid
-  score          Int
-  interestLevel  String   @map("interest_level")
-  industryFit    String   @map("industry_fit")
-  intent         String
-  budgetSignal   String   @map("budget_signal")
-  timelineSignal String   @map("timeline_signal")
-  decisionMaker  String   @map("decision_maker")
-  rationale      String
-  qualifiedAt    DateTime @default(now()) @map("qualified_at")
+  id               String   @id @default(uuid()) @db.Uuid
+  conversationId   String   @map("conversation_id") @db.Uuid
+  score            Int
+  interestLevel    String   @map("interest_level")
+  industryFit      String   @map("industry_fit")
+  intent           String
+  budgetSignal     String   @map("budget_signal")
+  timelineSignal   String   @map("timeline_signal")
+  decisionMaker    String   @map("decision_maker")
+  rationale        String
+  need             String?
+  explicitInterest Boolean  @default(false) @map("explicit_interest")
+  /// The score the model gave; `score` is computed from the playbook weights.
+  modelScore       Int?     @map("model_score")
+  action           String?
+  model            String?
+  inputTokens      Int?     @map("input_tokens")
+  outputTokens     Int?     @map("output_tokens")
+  costUsd          Decimal? @map("cost_usd") @db.Decimal(10, 5)
+  qualifiedAt      DateTime @default(now()) @map("qualified_at")
 
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   crmLeads     CrmLead[]
@@ -661,23 +682,31 @@ model Qualification {
 }
 
 model CrmLead {
-  id              String   @id @default(uuid()) @db.Uuid
-  companyId       String   @map("company_id") @db.Uuid
-  contactId       String   @map("contact_id") @db.Uuid
-  qualificationId String?  @map("qualification_id") @db.Uuid
-  assignedToId    String?  @map("assigned_to") @db.Uuid
-  stage           String   @default("new")
-  externalCrmId   String?  @map("external_crm_id")
+  id              String    @id @default(uuid()) @db.Uuid
+  companyId       String    @map("company_id") @db.Uuid
+  contactId       String    @map("contact_id") @db.Uuid
+  qualificationId String?   @map("qualification_id") @db.Uuid
+  assignedToId    String?   @map("assigned_to") @db.Uuid
+  stage           CrmStage  @default(new)
+  externalCrmId   String?   @map("external_crm_id")
   notes           String?
-  createdAt       DateTime @default(now()) @map("created_at")
-  updatedAt       DateTime @updatedAt @map("updated_at")
+  conversationId  String?   @map("conversation_id") @db.Uuid
+  /// The agent's summary for the sales staff (encrypted).
+  handoverSummary String?   @map("handover_summary")
+  assignedAt      DateTime? @map("assigned_at")
+  pushStatus      String?   @map("push_status")
+  pushError       String?   @map("push_error")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
 
   company       Company        @relation(fields: [companyId], references: [id])
   contact       Contact        @relation(fields: [contactId], references: [id])
   qualification Qualification? @relation(fields: [qualificationId], references: [id])
   assignedTo    User?          @relation("LeadAssignee", fields: [assignedToId], references: [id])
+  crmNotes      CrmNote[]
 
   @@index([assignedToId, stage])
+  @@index([stage, createdAt])
   @@map("crm_leads")
 }
 
@@ -863,4 +892,92 @@ model SendingSettings {
   updatedAt         DateTime  @updatedAt @map("updated_at")
 
   @@map("sending_settings")
+}
+
+enum CrmStage {
+  new
+  contacted
+  meeting
+  proposal
+  won
+  lost
+}
+
+model CrmNote {
+  id        String   @id @default(uuid()) @db.Uuid
+  crmLeadId String   @map("crm_lead_id") @db.Uuid
+  authorId  String   @map("author_id") @db.Uuid
+  body      String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  crmLead CrmLead @relation(fields: [crmLeadId], references: [id], onDelete: Cascade)
+  author  User    @relation(fields: [authorId], references: [id])
+
+  @@index([crmLeadId, createdAt])
+  @@map("crm_notes")
+}
+
+/// External CRM connector (one active at most). `config` is encrypted JSON.
+model CrmConnector {
+  id        String   @id @default(uuid()) @db.Uuid
+  kind      String
+  config    String?
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("crm_connectors")
+}
+
+enum CroMode {
+  off
+  review
+  autopilot
+}
+
+/// CRO agent settings: a single row, id 1.
+model CroSettings {
+  id                Int      @id @default(1)
+  agentName         String   @default("Ayesha") @map("agent_name")
+  serviceSummary    String   @default("(placeholder) B2B services for growing businesses") @map("service_summary")
+  emailMode         CroMode  @default(review) @map("email_mode")
+  whatsappMode      CroMode  @default(review) @map("whatsapp_mode")
+  replyDelaySeconds Int      @default(45) @map("reply_delay_seconds")
+  dailyBudgetUsd    Decimal  @default(5) @map("daily_budget_usd") @db.Decimal(10, 2)
+  handoverThreshold Int      @default(70) @map("handover_threshold")
+  /// {interest, industry_fit, intent, timeline, budget, decision_maker}: adds up to 100.
+  weights           Json
+  escalationWords   String[] @default([]) @map("escalation_words")
+  maxAiTurns        Int      @default(20) @map("max_ai_turns")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@map("cro_settings")
+}
+
+enum KnowledgeType {
+  service
+  faq
+  price_range
+  link
+}
+
+/// What the CRO agent may say. Only approved, active items reach it.
+model KnowledgeItem {
+  id           String        @id @default(uuid()) @db.Uuid
+  type         KnowledgeType
+  title        String
+  body         String
+  industryId   String?       @map("industry_id") @db.Uuid
+  approved     Boolean       @default(false)
+  approvedById String?       @map("approved_by") @db.Uuid
+  approvedAt   DateTime?     @map("approved_at")
+  active       Boolean       @default(true)
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
+
+  industry   Industry? @relation(fields: [industryId], references: [id], onDelete: SetNull)
+  approvedBy User?     @relation("KnowledgeApprover", fields: [approvedById], references: [id])
+
+  @@index([approved, active])
+  @@map("knowledge_items")
 }

@@ -35,7 +35,7 @@ export class LeadsService {
   /**
    * Row-level scope from the user's role: everything, the industries of the
    * user's groups, or only leads assigned to them (Sales Staff; assignment
-   * arrives with the CRM in P4).
+   * the CRM assigns them in P4).
    */
   async scope(user: AuthUser): Promise<Prisma.CompanyWhereInput> {
     const role = await this.base.role.findUnique({ where: { id: user.roleId }, select: { dataScope: true } });

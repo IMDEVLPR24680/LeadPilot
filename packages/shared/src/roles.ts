@@ -52,6 +52,8 @@ export const SYSTEM_ROLE_DEFINITIONS: SystemRoleDefinition[] = [
       'conversations:reply',
       'conversations:takeover',
       'crm:read',
+      'crm:update',
+      'crm:assign',
       'automation:read',
       'analytics:read',
     ],
@@ -61,7 +63,7 @@ export const SYSTEM_ROLE_DEFINITIONS: SystemRoleDefinition[] = [
     name: 'Sales Staff',
     description: 'Works the qualified leads assigned to them.',
     dataScope: 'assigned_only',
-    permissions: ['leads:read', 'conversations:read', 'conversations:reply', 'conversations:takeover', 'crm:read'],
+    permissions: ['leads:read', 'conversations:read', 'conversations:reply', 'conversations:takeover', 'crm:read', 'crm:update'],
   },
   {
     slug: 'viewer',

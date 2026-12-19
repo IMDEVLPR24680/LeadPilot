@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { randomBytes } from 'node:crypto';
 import { FieldCrypto } from '../common/crypto/field-crypto';
 import { decryptDeep, redactForAudit } from './prisma.extension';
@@ -45,6 +46,7 @@ describe('redactForAudit', () => {
   it('serialises BigInt and Date', () => {
     const d = new Date('2026-01-01T00:00:00Z');
     expect(redactForAudit('AuditLog', { id: 5n, at: d })).toEqual({ id: '5', at: '2026-01-01T00:00:00.000Z' });
+    expect(redactForAudit('CroSettings', { dailyBudgetUsd: new Prisma.Decimal('5.5') })).toEqual({ dailyBudgetUsd: '5.5' });
   });
 
   it('returns undefined for empty input', () => {

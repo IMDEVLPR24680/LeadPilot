@@ -119,6 +119,28 @@ flowchart LR
 - Provider events are stored before they are applied; failures are retried by the worker and admins are told after five tries.
 - See [whatsapp-integration.md](whatsapp-integration.md) for the WhatsApp flow and [cost-model.md](cost-model.md) for costs.
 
+## CRO agent and CRM (Phase 4)
+
+```mermaid
+flowchart LR
+  EV[events: inbound email / WhatsApp] -->|not an opt-out| CQ[(Redis / BullMQ cro, delayed)]
+  CQ --> R[api-worker: CRO runner]
+  R -->|checks before: mode, suppression, escalation words, budget, 24h window| DB[(Postgres)]
+  R -->|history, lead, approved knowledge, playbook| AG[agents /cro/respond]
+  AG -->|structured JSON| R
+  R -->|checks after: schema, links/prices/dates/promises, human claims, length; score in code| R
+  R -->|autopilot| SQ[send queue]
+  R -->|review| DR[draft on the conversation]
+  R -->|escalate| N[notifications]
+  R -->|handover| H[handover: crm_lead, round-robin, email + bell]
+  H --> X[CRM connector: mock now; HubSpot / Zoho / Salesforce later]
+  UI[Console: CRO agent, inbox, qualified leads] --> API --> DB
+```
+
+- The agents service only talks to the model; the API owns every decision that matters (score, handover, sending, suppression). See [cro-agent.md](cro-agent.md).
+- Each turn writes a `qualifications` row with the signals, the code score, the model's own score, tokens and cost.
+- AI drafts, handover summaries, CRM notes and connector settings are encrypted at rest like other PII.
+
 ## Request path (Phase 1)
 
 ```mermaid

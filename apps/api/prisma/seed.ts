@@ -12,6 +12,9 @@ import { createHash } from 'node:crypto';
 import {
   ALL_PERMISSIONS,
   DEFAULT_CONSENT_RULES,
+  DEFAULT_ESCALATION_WORDS,
+  DEFAULT_WEIGHTS,
+  PLACEHOLDER_KNOWLEDGE,
   DEFAULT_OPT_OUT_KEYWORDS,
   DEFAULT_SECURITY_SETTINGS,
   normaliseOptOutText,
@@ -132,6 +135,7 @@ async function seedUsers(roles: Map<string, string>) {
   await seedUser('ops.admin@leadpilot.local', 'Ops Admin', roles.get('admin')!, demo);
   await seedUser('campaigns@leadpilot.local', 'Campaign Manager', roles.get('campaign_manager')!, demo);
   await seedUser('sales.textile@leadpilot.local', 'Textile Sales Rep', roles.get('sales_staff')!, demo, 'Textile Sales');
+  await seedUser('sales.textile2@leadpilot.local', 'Textile Sales Rep 2', roles.get('sales_staff')!, demo, 'Textile Sales');
   await seedUser('sales.it@leadpilot.local', 'IT Sales Rep', roles.get('sales_staff')!, demo, 'IT Sales');
   await seedUser('viewer@leadpilot.local', 'Read-only Viewer', roles.get('viewer')!, demo);
 }
@@ -321,6 +325,16 @@ async function seedMessaging(industries: Map<string, string>) {
   }
 }
 
+/** Phase 4: CRO agent settings (review mode) and an approved placeholder knowledge base. */
+async function seedCro() {
+  if (!(await prisma.croSettings.findUnique({ where: { id: 1 } }))) {
+    await prisma.croSettings.create({ data: { id: 1, weights: DEFAULT_WEIGHTS, escalationWords: [...DEFAULT_ESCALATION_WORDS] } });
+  }
+  if (!(await prisma.knowledgeItem.count())) {
+    await prisma.knowledgeItem.createMany({ data: PLACEHOLDER_KNOWLEDGE.map((k) => ({ ...k, approved: true, approvedAt: new Date() })) });
+  }
+}
+
 async function main() {
   const permIds = await seedPermissions();
   const roles = await seedRoles(permIds);
@@ -328,6 +342,7 @@ async function main() {
   await seedSecuritySettings();
   await seedSources();
   await seedMessaging(industries);
+  await seedCro();
   await seedUsers(roles);
   const companies = await seedCompanies(industries);
   console.warn(`Seed complete: ${permIds.size} permissions, ${roles.size} roles, ${industries.size} industries, ${companies} new companies.`);

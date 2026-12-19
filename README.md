@@ -9,7 +9,7 @@ The full brief is in [CLAUDE.md](CLAUDE.md). Build progress:
 | P1 Foundation | Monorepo, docker compose, Prisma schema, auth + 2FA, RBAC, admin shell, audit, CI | **Done**: verified locally, CI green |
 | P2 Extraction + DB | Connectors, normalisation, dedupe, categorisation, lead table | **Done**: verified locally ([plan](docs/phase-2-plan.md), [demo](docs/phase-2-demo.md)) |
 | P3 Email + WhatsApp | Provider adapters, templates, campaigns, tracking, suppression | **Done**: verified locally with mock providers ([plan](docs/phase-3-plan.md), [demo](docs/phase-3-demo.md), [WhatsApp design](docs/whatsapp-integration.md), [costs](docs/cost-model.md)) |
-| P4 CRO + CRM | Agent, scoring, inbox, handover | |
+| P4 CRO + CRM | Agent, scoring, inbox, handover | **Done**: verified locally with the mock LLM ([plan](docs/phase-4-plan.md), [demo](docs/phase-4-demo.md), [CRO design and admin guide](docs/cro-agent.md)) |
 | P5 Automation + Analytics | Rule engine, dashboards | |
 | P6 Hardening + Launch | Load test, backups, WAF, deploy | |
 
@@ -44,4 +44,6 @@ docs                Architecture, security, runbook, demo scripts
 - [Runbook](docs/runbook.md)
 - [Phase 1 plan](docs/phase-1-plan.md) · [Phase 1 demo](docs/phase-1-demo.md)
 - [Phase 2 plan](docs/phase-2-plan.md) · [Phase 2 demo](docs/phase-2-demo.md)
+- [Phase 3 plan](docs/phase-3-plan.md) · [Phase 3 demo](docs/phase-3-demo.md) · [WhatsApp integration](docs/whatsapp-integration.md) · [Cost model](docs/cost-model.md)
+- [Phase 4 plan](docs/phase-4-plan.md) · [Phase 4 demo](docs/phase-4-demo.md) · [CRO agent and CRM](docs/cro-agent.md)
 - OpenAPI: http://localhost:4000/docs while the API runs in dev, or `pnpm --filter @leadpilot/api openapi:export` → `docs/openapi.json`

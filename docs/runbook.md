@@ -53,6 +53,7 @@ Passwords come from `SEED_ADMIN_PASSWORD` / `SEED_DEMO_PASSWORD` in `.env`.
 | `ops.admin@leadpilot.local` | Admin | forced at first sign-in |
 | `campaigns@leadpilot.local` | Campaign Manager | optional |
 | `sales.textile@leadpilot.local` | Sales Staff (Textile Sales group) | optional |
+| `sales.textile2@leadpilot.local` | Sales Staff (Textile Sales group; second rep for round-robin) | optional |
 | `sales.it@leadpilot.local` | Sales Staff (IT Sales group) | optional |
 | `viewer@leadpilot.local` | Viewer | optional |
 
@@ -85,7 +86,7 @@ Passwords come from `SEED_ADMIN_PASSWORD` / `SEED_DEMO_PASSWORD` in `.env`.
 | Variable | Meaning |
 |---|---|
 | `PLACES_MODE` | `fixture` (recorded results, default) or `live` (needs `GOOGLE_PLACES_API_KEY`) |
-| `LLM_PROVIDER` | `mock` (classifier always answers "Other", 0.3) or `anthropic` (needs `ANTHROPIC_API_KEY`; model `LLM_MODEL`, default `claude-opus-5-5`) |
+| `LLM_PROVIDER` | `mock` (classifier always answers "Other", 0.3; CRO agent answers from fixed rules) or `anthropic` (needs `ANTHROPIC_API_KEY`; model `LLM_MODEL`, default `claude-opus-5-5`) |
 | `CRAWL_DELAY_SECONDS` | Delay between requests to the same site. Keep 5 or more for real sites. |
 | `CRAWLER_CONTACT_URL` | Shown in the bot's User-Agent: a page explaining who runs it and how to opt out |
 | `EMAIL_MX_CHECK` | Drop emails whose domain has no MX record. Turn off for fixtures. |
@@ -110,6 +111,25 @@ Passwords come from `SEED_ADMIN_PASSWORD` / `SEED_DEMO_PASSWORD` in `.env`.
 **Emails aren't going out**: is the campaign *running* and inside its send window? Check `docker compose logs api-worker`. Domain or number caps (Sending settings) are shared by every campaign. Failed jobs are kept in the BullMQ `send` queue (5 attempts with backoff) as the dead-letter list.
 
 **Someone asks to stop all messages**: add their email or phone on **Suppression list** (it also links and opts out the matching contact). Removing an entry is possible except for erasure requests; only do it when the person asks to hear from you again.
+
+**CRO agent** (see [cro-agent.md](cro-agent.md)):
+
+| Variable | Meaning |
+|---|---|
+| `LLM_PROVIDER` | `mock` answers from fixed rules (dev, CI, demos; no cost); `anthropic` uses `ANTHROPIC_API_KEY` and `LLM_MODEL` |
+| `AGENTS_URL` | Where the API reaches the agents service |
+
+Everything else (modes, reply delay, budget, handover score, weights, escalation words, knowledge base) is on the **CRO agent** page.
+
+**The agent isn't answering**: is the channel's mode *Off*? Is the conversation *escalated*, *handed over* or taken over (the inbox header shows who handles it)? Is the contact suppressed? Check `docker compose logs api-worker agents`. Jobs wait for the reply delay (45 s by default); failed turns are retried 3 times in the BullMQ `cro` queue, then the conversation is escalated with the reason.
+
+**Many conversations say "Daily AI budget reached"**: the budget on the CRO agent page is spent for the UTC day. Raise it or wait; escalated conversations need a person or **Hand back to AI**.
+
+**A reply was held back**: the escalation reason says why (a link, price, date or promise not in the approved knowledge base, or a human claim). If the fact is right, add it to the knowledge base and approve it, then answer the prospect yourself or hand the conversation back.
+
+**A qualified lead has no owner**: its industry has no staff group, or the group has no active member who can see qualified leads. Managers get a notification; assign it from the lead page, and add staff to the group (Groups) so the next ones are assigned automatically.
+
+**External CRM push failed**: the lead page shows the error; it is retried every minute while a connector is set, or click **Retry**.
 
 **A source is blocked**: it hit a CAPTCHA or refused the crawler. Check the reason on the source card. Don't try to get around it: switch to a licensed data provider for that source, or remove it. **Unblock** returns it to *paused*.
 

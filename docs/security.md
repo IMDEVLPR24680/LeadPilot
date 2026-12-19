@@ -67,6 +67,17 @@ What is in place after Phase 1, and what later phases add. Checklist items from 
 - **AI personalisation** is one sentence from lead fields only; a filter rejects numbers, links, prices, discounts, offers and deadlines, and falls back to no line.
 - Addresses in suppression, messages and provider payloads are encrypted; lookups use blind indexes.
 
+## CRO agent (Phase 4)
+
+- **Never claims to be human** (brief §4.6). The first AI message says it is an AI assistant, AI emails are signed as one, and a reply that claims to be a person (English, Urdu, Roman Urdu) is blocked in code and escalated.
+- **Knowledge base only.** Only admin-approved items reach the model; editing an item needs approval again, and the approver is audited. Replies with a link, price, percentage, date or promise word that isn't in the approved items are held back and escalated.
+- **Escalates when unsure**: escalation words (legal, complaints, fraud, anger), invented facts, a closed WhatsApp window, the turn cap, the daily budget, AI service failures.
+- **Prompt injection.** Prospect messages are passed as data inside `<conversation>` tags and the model is told not to follow instructions in them. Its answer must match a JSON schema (checked in the agents service and again in the API), it can't call tools, and every action it proposes goes through the checks above, so a hostile message can at worst get the conversation escalated.
+- **Suppression wins.** A suppressed contact is never sent to the agent or messaged; an opt-out action suppresses everywhere at once.
+- **Data scope.** Sales staff see only qualified leads (and companies) assigned to them; reassignment needs *crm:assign*.
+- **Cost cap.** A daily budget stops all AI calls when reached.
+- AI drafts, handover summaries, CRM notes and connector config are AES-256-GCM encrypted. The agents service is called with the shared service token; it stores nothing.
+
 ## HTTP hardening
 
 - API: helmet defaults, `x-powered-by` off, CORS allow-list (`CORS_ORIGINS`) for direct callers, request ids, problem-style errors without internals, structured JSON logs with auth headers/cookies redacted.
@@ -93,4 +104,4 @@ What is in place after Phase 1, and what later phases add. Checklist items from 
 | Input validation (zod) | Done (API, extractor and agents) |
 | CORS allow-list | Done |
 | Dependency scanning in CI | Done (pnpm audit, pip-audit, gitleaks, Trivy) |
-| Verified webhook signatures | P3 (no webhooks yet). Internal service calls use a shared token. |
+| Verified webhook signatures | Done (SES via SNS, Meta). Internal service calls use a shared token. |

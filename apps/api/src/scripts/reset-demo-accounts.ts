@@ -12,6 +12,7 @@ export const DEMO_ACCOUNT_EMAILS = [
   'ops.admin@leadpilot.local',
   'campaigns@leadpilot.local',
   'sales.textile@leadpilot.local',
+  'sales.textile2@leadpilot.local',
   'sales.it@leadpilot.local',
   'viewer@leadpilot.local',
 ];

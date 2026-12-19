@@ -10,6 +10,7 @@ import type { AppPrismaClient } from '../prisma/prisma.extension';
 import { CampaignMetricsService } from './campaign-metrics.service';
 import { ChannelsService, isQualityDowngrade } from './channels.service';
 import { ConversationsService } from './conversations.service';
+import { CroQueue } from './cro.queue';
 import type { EmailEvent } from './providers/email.provider';
 import type { WaEvent } from './providers/whatsapp.provider';
 import { SendQueue } from './send.queue';
@@ -40,6 +41,7 @@ export class EventsService {
     private readonly notifications: NotificationsService,
     private readonly audit: AuditService,
     private readonly queue: SendQueue,
+    private readonly cro: CroQueue,
   ) {}
 
   async ingestEmail(provider: string, events: EmailEvent[]): Promise<{ stored: number; duplicates: number }> {
@@ -170,6 +172,8 @@ export class EventsService {
         if (e.reply?.text && isOptOutMessage(e.reply.text, await this.channels.keywordList())) {
           await this.prisma.campaignRecipient.update({ where: key, data: { unsubscribed: true } });
           await this.suppression.suppressContact(r.contactId, 'unsubscribe', 'email reply');
+        } else {
+          await this.askAgent(conversation.id, e.occurredAt);
         }
         break;
       }
@@ -258,6 +262,17 @@ export class EventsService {
         where: { id: contact.id },
         data: { waOptInStatus: 'opted_in', waOptInSource: contact.waOptInSource ?? 'Messaged us on WhatsApp', waOptInAt: contact.waOptInAt ?? e.occurredAt },
       });
+    }
+    await this.askAgent(conversation.id, e.occurredAt);
+  }
+
+  /** Queues a CRO agent turn. The job itself decides whether the agent may answer. Never throws. */
+  private async askAgent(conversationId: string, inboundAt: Date): Promise<void> {
+    try {
+      const settings = await this.prisma.croSettings.findUnique({ where: { id: 1 }, select: { replyDelaySeconds: true } });
+      await this.cro.schedule(conversationId, inboundAt, settings?.replyDelaySeconds ?? 45);
+    } catch (err) {
+      this.logger.error(`Couldn't queue the CRO agent: ${(err as Error).message}`);
     }
   }
 

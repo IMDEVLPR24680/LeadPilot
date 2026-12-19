@@ -12,6 +12,7 @@ from agents.categorise import (
     ProviderNotConfiguredError,
     build_categoriser,
 )
+from agents.cro import CroRequest, CroResponse, InvalidAgentOutputError, build_cro_agent
 from agents.personalise import PersonaliseRequest, PersonaliseResult, build_personaliser
 from agents.settings import get_settings
 
@@ -79,3 +80,21 @@ def personalise(
     except Exception as err:
         log.exception("Personalisation failed")
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Personalisation failed") from err
+
+
+@app.post("/cro/respond", response_model=CroResponse)
+def cro_respond(req: CroRequest, x_service_token: Annotated[str | None, Header()] = None) -> CroResponse:
+    """API -> agents: the CRO agent's next turn (brief 6.4). 422 means the model's answer
+    didn't validate: the API retries once, then escalates to a person."""
+    _check_token(x_service_token)
+    try:
+        agent = build_cro_agent(get_settings())
+    except ProviderNotConfiguredError as err:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(err)) from err
+    try:
+        return agent.respond(req)
+    except InvalidAgentOutputError as err:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(err)) from err
+    except Exception as err:
+        log.exception("CRO agent failed")
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "CRO agent failed") from err

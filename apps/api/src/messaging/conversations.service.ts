@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Conversation, Prisma } from '@prisma/client';
-import { WA_WINDOW_HOURS, type ConversationDetail, type ConversationListItem, type ConversationReply, type MessageItem, type SendChannel } from '@leadpilot/shared';
+import { DEFAULT_WEIGHTS, WA_WINDOW_HOURS, type AiDraft, type ConversationDetail, type PlaybookWeights, type ConversationListItem, type ConversationReply, type MessageItem, type SendChannel } from '@leadpilot/shared';
 import { PRISMA, BASE_PRISMA } from '../prisma/prisma.module';
 import type { AppPrismaClient } from '../prisma/prisma.extension';
 import type { PrismaClient } from '@prisma/client';
@@ -8,6 +8,7 @@ import type { AuthUser } from '../rbac/decorators';
 import { SuppressionService } from './suppression.service';
 import { SendQueue } from './send.queue';
 import { maskEmail, maskPhone } from './tracking';
+import { toQualificationItem } from '../cro/qualification';
 
 export function windowOpen(c: Pick<Conversation, 'waWindowExpiresAt'>, now = new Date()): boolean {
   return !!c.waWindowExpiresAt && c.waWindowExpiresAt.getTime() > now.getTime();
@@ -20,7 +21,18 @@ export function windowExpiry(receivedAt: Date): Date {
 const listInclude = {
   contact: { select: { id: true, name: true, email: true, phoneE164: true, waOptInStatus: true, company: { select: { id: true, name: true } } } },
   messages: { orderBy: { createdAt: 'desc' }, take: 1, select: { body: true, direction: true, createdAt: true } },
+  qualifications: { orderBy: { qualifiedAt: 'desc' }, take: 1 },
+  assignedUser: { select: { id: true, name: true } },
 } satisfies Prisma.ConversationInclude;
+
+export function parseDraft(raw: string | null): AiDraft | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as AiDraft;
+  } catch {
+    return null;
+  }
+}
 
 @Injectable()
 export class ConversationsService {
@@ -46,7 +58,7 @@ export class ConversationsService {
     return this.prisma.conversation.create({ data: { contactId, channel, campaignId: extra.campaignId ?? null, subject: extra.subject ?? null } });
   }
 
-  async recordOutbound(conversationId: string, m: { body: string; status: string; providerMsgId?: string | null; templateId?: string | null; campaignId?: string | null; sentById?: string | null; aiGenerated?: boolean }) {
+  async recordOutbound(conversationId: string, m: { body: string; status: string; providerMsgId?: string | null; templateId?: string | null; campaignId?: string | null; sentById?: string | null; aiGenerated?: boolean; qualificationId?: string | null }) {
     const msg = await this.prisma.message.create({
       data: {
         conversationId,
@@ -58,6 +70,7 @@ export class ConversationsService {
         campaignId: m.campaignId ?? null,
         sentById: m.sentById ?? null,
         aiGenerated: m.aiGenerated ?? false,
+        qualificationId: m.qualificationId ?? null,
       },
     });
     await this.prisma.conversation.update({ where: { id: conversationId }, data: { lastMessageAt: msg.createdAt } });
@@ -109,15 +122,20 @@ export class ConversationsService {
       lastInboundAt: c.lastInboundAt?.toISOString() ?? null,
       waWindowExpiresAt: c.waWindowExpiresAt?.toISOString() ?? null,
       assignedAgent: c.assignedAgent === 'cro' ? 'cro' : 'user',
+      assignedUser: c.assignedUser,
+      escalationReason: c.escalationReason,
+      score: c.qualifications[0]?.score ?? null,
+      hasDraft: !!c.aiDraft,
     };
   }
 
-  async list(user: AuthUser, q: { page: number; pageSize: number; channel?: SendChannel; status?: string; search?: string }) {
+  async list(user: AuthUser, q: { page: number; pageSize: number; channel?: SendChannel; status?: string; search?: string; drafts?: 'true' | 'false' }) {
     const where: Prisma.ConversationWhereInput = {
       AND: [
         await this.scope(user),
         q.channel ? { channel: q.channel } : {},
         q.status ? { status: q.status as Conversation['status'] } : {},
+        q.drafts === 'true' ? { aiDraft: { not: null } } : {},
         q.search ? { contact: { company: { name: { contains: q.search, mode: 'insensitive' } } } } : {},
         // Only conversations with at least one message.
         { lastMessageAt: { not: null } },
@@ -155,11 +173,17 @@ export class ConversationsService {
       sentBy: senders.find((s) => s.id === m.sentById) ?? null,
       createdAt: m.createdAt.toISOString(),
     }));
+    const settings = await this.prisma.croSettings.findUnique({ where: { id: 1 }, select: { weights: true } });
+    const weights = (settings?.weights as PlaybookWeights | undefined) ?? DEFAULT_WEIGHTS;
+    const lead = await this.prisma.crmLead.findFirst({ where: { conversationId: id }, select: { id: true }, orderBy: { createdAt: 'desc' } });
     return {
       ...this.listItem(c),
       messages: items,
       suppressed: await this.suppression.isContactSuppressed(c.contact),
       waOptInStatus: c.contact.waOptInStatus,
+      draft: parseDraft(c.aiDraft),
+      qualification: c.qualifications[0] ? toQualificationItem(c.qualifications[0], weights) : null,
+      crmLeadId: lead?.id ?? null,
     };
   }
 
@@ -186,7 +210,8 @@ export class ConversationsService {
       throw new BadRequestException({ code: 'EMAIL_REPLY_TEXT', message: 'Email replies are plain text' });
     }
     const msg = await this.recordOutbound(id, { body, status: 'queued', templateId, sentById: user.id });
-    await this.prisma.conversation.update({ where: { id }, data: { assignedAgent: 'user', assignedUserId: user.id } });
+    // A person replying takes the conversation over from the agent.
+    await this.prisma.conversation.update({ where: { id }, data: { assignedAgent: 'user', assignedUserId: user.id, aiDraft: null } });
     await this.queue.addMessage(msg.id);
     return { id: msg.id, status: 'queued' };
   }

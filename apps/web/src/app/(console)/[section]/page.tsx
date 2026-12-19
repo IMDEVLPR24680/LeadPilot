@@ -4,12 +4,6 @@ import { ComingSoon, RequirePage } from '@/components/page';
 
 /** Placeholder pages for later phases. Each is permission-gated like the real page will be. */
 const SECTIONS: Record<string, { title: string; phase: number; permission: PermissionKey; description: string }> = {
-  'qualified-leads': {
-    title: 'Qualified leads',
-    phase: 4,
-    permission: 'crm:read',
-    description: 'Leads the CRO agent qualified and handed over, with score, summary and assignment.',
-  },
   automation: {
     title: 'Automation rules',
     phase: 5,
