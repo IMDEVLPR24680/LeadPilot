@@ -11,7 +11,10 @@ import * as argon2 from 'argon2';
 import { createHash } from 'node:crypto';
 import {
   ALL_PERMISSIONS,
+  DEFAULT_CONSENT_RULES,
+  DEFAULT_OPT_OUT_KEYWORDS,
   DEFAULT_SECURITY_SETTINGS,
+  normaliseOptOutText,
   INDUSTRY_SEED,
   PERMISSION_DESCRIPTIONS,
   SYSTEM_ROLE_DEFINITIONS,
@@ -239,12 +242,92 @@ async function seedSources() {
   }
 }
 
+/**
+ * Phase 3: placeholder sending identity (real sends refuse it until an admin saves
+ * real values), a dev sending domain and WhatsApp number, consent rules, opt-out
+ * keywords and one starter template per industry plus a WhatsApp follow-up.
+ */
+async function seedMessaging(industries: Map<string, string>) {
+  let domain = await prisma.sendingDomain.findFirst({ orderBy: { createdAt: 'asc' } });
+  domain ??= await prisma.sendingDomain.create({ data: { domain: 'mail.leadpilot.test', provider: 'smtp' } });
+  let wa = await prisma.waNumber.findFirst({ orderBy: { createdAt: 'asc' } });
+  wa ??= await prisma.waNumber.create({
+    data: { phoneNumberId: 'mock-phone-number-id', displayNumber: '+15550100001', verifiedName: 'LeadPilot Demo', qualityRating: 'GREEN' },
+  });
+  if (!(await prisma.sendingSettings.findUnique({ where: { id: 1 } }))) {
+    await prisma.sendingSettings.create({
+      data: {
+        id: 1,
+        senderName: 'LeadPilot Team (placeholder)',
+        companyName: 'Your Company (placeholder)',
+        physicalAddress: 'Your postal address (placeholder: set it in Sending settings)',
+        fromLocalPart: 'hello',
+        waClickToChat: wa.displayNumber,
+        defaultDomainId: domain.id,
+        defaultWaNumberId: wa.id,
+      },
+    });
+  }
+  for (const r of DEFAULT_CONSENT_RULES) {
+    await prisma.consentRule.upsert({
+      where: { country_channel: { country: r.country, channel: r.channel } },
+      create: r,
+      update: {},
+    });
+  }
+  for (const k of DEFAULT_OPT_OUT_KEYWORDS) {
+    const keyword = normaliseOptOutText(k.keyword);
+    await prisma.optOutKeyword.upsert({ where: { keyword }, create: { keyword, language: k.language }, update: {} });
+  }
+
+  const emailBody = [
+    'Hi {{first_name_or_team}},',
+    '',
+    '{{one_line_personalisation}}',
+    '',
+    'We help {{industry}} businesses in {{city}} with [edit: what you offer, in one line]. [edit: one true proof point, or delete this].',
+    '',
+    'Would a 15-minute call next week be useful? If WhatsApp is easier: {{whatsapp_link}}',
+    '',
+    '{{sender_name}}',
+  ].join('\n');
+  for (const ind of INDUSTRY_SEED) {
+    const name = `${ind.name} intro`;
+    if (await prisma.template.findFirst({ where: { name, channel: 'email' } })) continue;
+    await prisma.template.create({
+      data: {
+        channel: 'email',
+        industryId: industries.get(ind.slug) ?? null,
+        name,
+        subject: '{{industry}}-specific idea for {{company_name}}',
+        body: emailBody,
+        variables: ['first_name_or_team', 'one_line_personalisation', 'industry', 'city', 'whatsapp_link', 'sender_name', 'company_name'],
+        personalise: true,
+      },
+    });
+  }
+  if (!(await prisma.template.findFirst({ where: { channel: 'whatsapp', waTemplateName: 'leadpilot_followup' } }))) {
+    await prisma.template.create({
+      data: {
+        channel: 'whatsapp',
+        name: 'WhatsApp follow-up',
+        body: 'Hello {{first_name_or_team}}, thanks for connecting with {{sender_company}} on WhatsApp. Would a short call this week help to see how we could support {{company_name}}?',
+        variables: ['first_name_or_team', 'sender_company', 'company_name'],
+        waTemplateName: 'leadpilot_followup',
+        waLanguage: 'en',
+        waCategory: 'marketing',
+      },
+    });
+  }
+}
+
 async function main() {
   const permIds = await seedPermissions();
   const roles = await seedRoles(permIds);
   const industries = await seedIndustriesAndGroups();
   await seedSecuritySettings();
   await seedSources();
+  await seedMessaging(industries);
   await seedUsers(roles);
   const companies = await seedCompanies(industries);
   console.warn(`Seed complete: ${permIds.size} permissions, ${roles.size} roles, ${industries.size} industries, ${companies} new companies.`);

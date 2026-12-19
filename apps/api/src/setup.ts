@@ -23,6 +23,9 @@ export function configureApp(app: NestExpressApplication): void {
   // /internal/* (service-to-service) stays outside the public prefix, so the web
   // proxy and the public load balancer, which only forward /api/v1/*, never reach it.
   app.setGlobalPrefix(API_PREFIX.replace(/^\//, ''), { exclude: [{ path: 'internal/{*rest}', method: RequestMethod.ALL }] });
+  // Webhook signatures are checked over the exact bytes received (rawBody, enabled by the
+  // caller). SNS posts JSON as text/plain.
+  app.useBodyParser('text', { type: 'text/plain', limit: '256kb' });
   app.use(helmet());
   app.use(cookieParser());
   app.enableCors({

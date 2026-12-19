@@ -27,6 +27,7 @@ env:
   SEED_DEMO_PASSWORD: Ci-Demo-Pass-2026!
   INTERNAL_SERVICE_TOKEN: ci-internal-service-token-not-a-secret-0003
   SCHEDULER_ENABLED: "false"
+  TRACKING_SECRET: ci-tracking-secret-not-a-secret-0000000004
 
 jobs:
   ts:
@@ -77,6 +78,8 @@ jobs:
           pnpm exec prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma \
             --shadow-database-url "postgresql://leadpilot:leadpilot_ci@localhost:5432/shadow?schema=public" --exit-code
       - run: pnpm --filter @leadpilot/api test:e2e
+        # Sends go to the in-memory mock providers; the tests drive the queue themselves.
+        env: { EMAIL_PROVIDER: mock, WHATSAPP_PROVIDER: mock, RUN_WORKERS: "false" }
 
   web-e2e:
     name: Web e2e (Playwright, full stack)

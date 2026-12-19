@@ -50,16 +50,57 @@ export const envSchema = z.object({
   EXTRACTOR_URL: z.url().default('http://localhost:8001'),
   /** Runs scheduled sources and the retention sweep. Off in tests. */
   SCHEDULER_ENABLED: bool.default(true),
+
+  // ── Phase 3: sending ──────────────────────────────────────────────────────
+  /** Where recipients reach tracking links and the unsubscribe page (the web origin). */
+  PUBLIC_BASE_URL: z.url().default('http://localhost:3000'),
+  /** Signs click-tracking redirects. */
+  TRACKING_SECRET: z.string().min(32),
+  /** Runs the send queues, the campaign dispatcher and event retries in this process. */
+  RUN_WORKERS: bool.default(true),
+  AGENTS_URL: z.url().default('http://localhost:8002'),
+  EMAIL_PROVIDER: z.enum(['smtp', 'ses', 'mock']).default('smtp'),
+  SMTP_HOST: z.string().default('localhost'),
+  SMTP_PORT: z.coerce.number().int().default(1025),
+  SMTP_SECURE: bool.default(false),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASS: z.string().optional(),
+  /** SES: credentials come from the AWS default chain (IAM role in production). */
+  AWS_REGION: z.string().default('us-east-1'),
+  SES_CONFIGURATION_SET: z.string().optional(),
+  /** SNS topics allowed to send events to /webhooks/ses (comma-separated ARNs). */
+  SES_SNS_TOPIC_ARNS: z
+    .string()
+    .default('')
+    .transform((v) =>
+      v
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
+  WHATSAPP_PROVIDER: z.enum(['meta', 'mock']).default('mock'),
+  META_GRAPH_VERSION: z.string().default('v23.0'),
+  META_ACCESS_TOKEN: z.string().optional(),
+  META_WABA_ID: z.string().optional(),
+  /** Signs Meta webhooks (X-Hub-Signature-256). Also signs the dev simulator's payloads. */
+  META_APP_SECRET: z.string().min(16).default('dev-meta-app-secret-change-me'),
+  META_VERIFY_TOKEN: z.string().min(8).default('dev-verify-token'),
 });
 
 export type Env = z.infer<typeof envSchema>;
 
 let cached: Env | undefined;
 
-/** Loads the repo-root `.env` (if any) once, then validates process.env. */
+/**
+ * Loads the repo-root `.env` (if any) once, then validates process.env. Tests skip the file:
+ * they're configured by test/setup-env.ts and CI alone, so a developer's `.env` (workers on,
+ * scheduler on, a live extractor) can't change how they behave. loadEnvFile also writes to
+ * the real process environment, which Jest would hand on to the next test file.
+ */
 export function getEnv(): Env {
   if (cached) return cached;
-  for (const candidate of [resolve(process.cwd(), '.env'), resolve(process.cwd(), '../../.env')]) {
+  const candidates = process.env.NODE_ENV === 'test' ? [] : [resolve(process.cwd(), '.env'), resolve(process.cwd(), '../../.env')];
+  for (const candidate of candidates) {
     if (existsSync(candidate)) {
       // Never overrides variables that are already set (docker / CI / Secrets Manager win).
       process.loadEnvFile(candidate);
@@ -73,6 +114,12 @@ export function getEnv(): Env {
   }
   if (parsed.data.NODE_ENV === 'production' && !parsed.data.COOKIE_SECURE) {
     throw new Error('COOKIE_SECURE must be true in production');
+  }
+  if (parsed.data.NODE_ENV === 'production' && parsed.data.WHATSAPP_PROVIDER === 'meta') {
+    // The defaults are for local development only: anyone could forge webhooks with them.
+    if (parsed.data.META_APP_SECRET.startsWith('dev-') || parsed.data.META_VERIFY_TOKEN.startsWith('dev-')) {
+      throw new Error('Set META_APP_SECRET and META_VERIFY_TOKEN in production');
+    }
   }
   cached = parsed.data;
   return cached;

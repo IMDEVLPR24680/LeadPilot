@@ -47,6 +47,7 @@ export const SYSTEM_ROLE_DEFINITIONS: SystemRoleDefinition[] = [
       'campaigns:read',
       'campaigns:manage',
       'campaigns:launch',
+      'suppression:read',
       'conversations:read',
       'conversations:reply',
       'conversations:takeover',

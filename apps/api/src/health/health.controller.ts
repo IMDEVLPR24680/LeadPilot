@@ -20,7 +20,8 @@ export class HealthController {
 
   @Get('live')
   live() {
-    return { status: 'ok' };
+    // dryRun drives the console's DRY RUN badge.
+    return { status: 'ok', dryRun: getEnv().DRY_RUN };
   }
 
   @Get('ready')

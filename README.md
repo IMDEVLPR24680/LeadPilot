@@ -8,7 +8,7 @@ The full brief is in [CLAUDE.md](CLAUDE.md). Build progress:
 |---|---|---|
 | P1 Foundation | Monorepo, docker compose, Prisma schema, auth + 2FA, RBAC, admin shell, audit, CI | **Done**: verified locally, CI green |
 | P2 Extraction + DB | Connectors, normalisation, dedupe, categorisation, lead table | **Done**: verified locally ([plan](docs/phase-2-plan.md), [demo](docs/phase-2-demo.md)) |
-| P3 Email + WhatsApp | Provider adapters, templates, campaigns, tracking, suppression | |
+| P3 Email + WhatsApp | Provider adapters, templates, campaigns, tracking, suppression | **Done**: verified locally with mock providers ([plan](docs/phase-3-plan.md), [demo](docs/phase-3-demo.md), [WhatsApp design](docs/whatsapp-integration.md), [costs](docs/cost-model.md)) |
 | P4 CRO + CRM | Agent, scoring, inbox, handover | |
 | P5 Automation + Analytics | Rule engine, dashboards | |
 | P6 Hardening + Launch | Load test, backups, WAF, deploy | |

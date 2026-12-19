@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, PrismaClient, type Company } from '@prisma/client';
+import { Prisma, PrismaClient, type Company, type Contact } from '@prisma/client';
 import type {
   BulkLeadsInput,
   CategoryMethod,
@@ -103,7 +103,7 @@ export class LeadsService {
 
   async get(user: AuthUser, id: string): Promise<LeadDetail> {
     const row = await this.findScoped(user, id, { ...include, contacts: { orderBy: { createdAt: 'asc' } } });
-    const contacts = (row as CompanyRow & { contacts: { id: string; name: string | null; role: string | null; email: string | null; phoneE164: string | null }[] }).contacts;
+    const contacts = (row as CompanyRow & { contacts: Contact[] }).contacts;
     return {
       ...this.toListItem(row),
       placeId: row.placeId,
@@ -115,7 +115,18 @@ export class LeadsService {
       editedFields: row.editedFields,
       lastSeenAt: row.lastSeenAt?.toISOString() ?? null,
       retentionUntil: row.retentionUntil?.toISOString() ?? null,
-      contacts: contacts.map((c) => ({ id: c.id, name: c.name, role: c.role, email: c.email, phone: c.phoneE164 })),
+      contacts: contacts.map((c) => ({
+        id: c.id,
+        name: c.name,
+        role: c.role,
+        email: c.email,
+        phone: c.phoneE164,
+        isGeneral: c.isGeneral,
+        optInStatus: c.optInStatus,
+        optInSource: c.optInSource,
+        waOptInStatus: c.waOptInStatus,
+        waOptInSource: c.waOptInSource,
+      })),
     };
   }
 

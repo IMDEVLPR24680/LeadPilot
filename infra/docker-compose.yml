@@ -25,6 +25,16 @@ x-env: &app-env
   INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env}
   EXTRACTOR_URL: http://extractor:8001
   SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-true}
+  # Phase 3 messaging. Local mail goes to Mailpit (http://localhost:8025); WhatsApp is mocked.
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3000}
+  TRACKING_SECRET: ${TRACKING_SECRET:?set TRACKING_SECRET in .env}
+  AGENTS_URL: http://agents:8002
+  EMAIL_PROVIDER: ${EMAIL_PROVIDER:-smtp}
+  SMTP_HOST: mailpit
+  SMTP_PORT: 1025
+  WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-mock}
+  META_APP_SECRET: ${META_APP_SECRET:-dev-meta-app-secret-change-me}
+  META_VERIFY_TOKEN: ${META_VERIFY_TOKEN:-dev-verify-token}
 
 x-extractor-env: &extractor-env
   DRY_RUN: ${DRY_RUN:-true}
@@ -95,7 +105,27 @@ services:
       TRUST_PROXY: 1
       CORS_ORIGINS: http://localhost:3000
       LOG_PRETTY: "false"
+      # The send queue and dispatcher run in api-worker, not in the web-facing API.
+      RUN_WORKERS: "false"
     ports: ["127.0.0.1:4000:4000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  # Sends campaign messages (BullMQ), runs the dispatcher tick, retries failed
+  # webhook events and polls WhatsApp quality. No HTTP port.
+  api-worker:
+    build: { context: .., dockerfile: infra/docker/api.Dockerfile, target: runtime }
+    profiles: [app]
+    command: ["node", "dist/worker.js"]
+    environment:
+      <<: *app-env
+      LOG_PRETTY: "false"
+      RUN_WORKERS: "true"
+      # The API container owns the extraction scheduler.
+      SCHEDULER_ENABLED: "false"
+    healthcheck: { disable: true }
     depends_on:
       migrate: { condition: service_completed_successfully }
       postgres: { condition: service_healthy }

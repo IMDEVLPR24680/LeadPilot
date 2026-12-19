@@ -244,6 +244,8 @@ enum SourceType {
   crawler
   /// rows from a CSV the admin uploaded
   import
+  /// the person contacted us first (for example on WhatsApp)
+  inbound
 }
 
 enum ConnectorKind {
@@ -366,25 +368,35 @@ enum CompanyStatus {
 }
 
 model Contact {
-  id          String      @id @default(uuid()) @db.Uuid
-  companyId   String      @map("company_id") @db.Uuid
+  id            String      @id @default(uuid()) @db.Uuid
+  companyId     String      @map("company_id") @db.Uuid
   /// @encrypted
-  name        String?
-  role        String?
+  name          String?
+  role          String?
   /// @encrypted
-  email       String?
-  emailHash   String?     @map("email_hash")
+  email         String?
+  emailHash     String?     @map("email_hash")
   /// @encrypted
-  phoneE164   String?     @map("phone_e164")
-  phoneHash   String?     @map("phone_hash")
-  optInStatus OptInStatus @default(unknown) @map("opt_in_status")
-  createdAt   DateTime    @default(now()) @map("created_at")
-  updatedAt   DateTime    @updatedAt @map("updated_at")
+  phoneE164     String?     @map("phone_e164")
+  phoneHash     String?     @map("phone_hash")
+  /// Email consent (cold email is allowed without it where the country rule says so)
+  optInStatus   OptInStatus @default(unknown) @map("opt_in_status")
+  optInSource   String?     @map("opt_in_source")
+  optInAt       DateTime?   @map("opt_in_at")
+  /// WhatsApp consent: required for every outbound WhatsApp message (Meta policy)
+  waOptInStatus OptInStatus @default(unknown) @map("wa_opt_in_status")
+  waOptInSource String?     @map("wa_opt_in_source")
+  waOptInAt     DateTime?   @map("wa_opt_in_at")
+  /// "General enquiries" contact made from the company's published email/phone
+  isGeneral     Boolean     @default(false) @map("is_general")
+  createdAt     DateTime    @default(now()) @map("created_at")
+  updatedAt     DateTime    @updatedAt @map("updated_at")
 
   company       Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
   recipients    CampaignRecipient[]
   conversations Conversation[]
   crmLeads      CrmLead[]
+  suppressions  SuppressionEntry[]
 
   @@index([companyId])
   @@index([emailHash])
@@ -406,7 +418,12 @@ model SuppressionEntry {
   valueHash String   @map("value_hash")
   /// unsubscribe | bounce | complaint | stop_keyword | dsr_delete | manual
   reason    String
+  /// campaign | webhook | keyword | admin | dsr | unsubscribe_page
+  source    String?
+  contactId String?  @map("contact_id") @db.Uuid
   createdAt DateTime @default(now()) @map("created_at")
+
+  contact Contact? @relation(fields: [contactId], references: [id], onDelete: SetNull)
 
   @@unique([channel, valueHash])
   @@index([valueHash])
@@ -422,23 +439,29 @@ enum Channel {
 // ───────────────────────── Outreach ─────────────────────────
 
 model Template {
-  id             String            @id @default(uuid()) @db.Uuid
-  channel        Channel
-  industryId     String?           @map("industry_id") @db.Uuid
-  name           String
-  subject        String?
-  body           String
-  variables      String[]
+  id               String            @id @default(uuid()) @db.Uuid
+  channel          Channel
+  industryId       String?           @map("industry_id") @db.Uuid
+  name             String
+  subject          String?
+  body             String
+  variables        String[]
   /// Adds a one-sentence LLM personalisation line grounded in lead fields
-  personalise    Boolean           @default(false)
-  waTemplateName String?           @map("wa_template_name")
-  waLanguage     String?           @map("wa_language")
-  waStatus       WaTemplateStatus? @map("wa_status")
-  createdAt      DateTime          @default(now()) @map("created_at")
-  updatedAt      DateTime          @updatedAt @map("updated_at")
+  personalise      Boolean           @default(false)
+  waTemplateName   String?           @map("wa_template_name")
+  waLanguage       String?           @map("wa_language")
+  waStatus         WaTemplateStatus? @map("wa_status")
+  /// marketing | utility
+  waCategory       String?           @map("wa_category")
+  waExternalId     String?           @map("wa_external_id")
+  waRejectedReason String?           @map("wa_rejected_reason")
+  active           Boolean           @default(true)
+  createdAt        DateTime          @default(now()) @map("created_at")
+  updatedAt        DateTime          @updatedAt @map("updated_at")
 
   industry  Industry?  @relation(fields: [industryId], references: [id])
   campaigns Campaign[]
+  messages  Message[]
 
   @@map("templates")
 }
@@ -452,22 +475,38 @@ enum WaTemplateStatus {
 }
 
 model Campaign {
-  id             String         @id @default(uuid()) @db.Uuid
-  name           String
-  channel        Channel
-  industryFilter Json?          @map("industry_filter")
-  templateId     String         @map("template_id") @db.Uuid
-  schedule       Json?
-  throttle       Json?
-  status         CampaignStatus @default(draft)
-  pausedReason   String?        @map("paused_reason")
-  ownerId        String         @map("owner_id") @db.Uuid
-  createdAt      DateTime       @default(now()) @map("created_at")
-  updatedAt      DateTime       @updatedAt @map("updated_at")
+  id              String         @id @default(uuid()) @db.Uuid
+  name            String
+  channel         Channel
+  /// { industryIds, countries, cities, statuses, minConfidence, excludeContactedDays }
+  audience        Json           @default("{}")
+  templateId      String         @map("template_id") @db.Uuid
+  /// null = start as soon as it is launched
+  startAt         DateTime?      @map("start_at")
+  /// IANA time zone for the send window
+  timezone        String         @default("UTC")
+  /// { days: [1..7] (Mon=1), startHour, endHour }
+  sendWindow      Json?          @map("send_window")
+  /// { perMinute, perDay }
+  throttle        Json?
+  status          CampaignStatus @default(draft)
+  pausedReason    String?        @map("paused_reason")
+  sendingDomainId String?        @map("sending_domain_id") @db.Uuid
+  waNumberId      String?        @map("wa_number_id") @db.Uuid
+  ownerId         String         @map("owner_id") @db.Uuid
+  launchedById    String?        @map("launched_by_id") @db.Uuid
+  startedAt       DateTime?      @map("started_at")
+  completedAt     DateTime?      @map("completed_at")
+  createdAt       DateTime       @default(now()) @map("created_at")
+  updatedAt       DateTime       @updatedAt @map("updated_at")
 
-  template   Template            @relation(fields: [templateId], references: [id])
-  owner      User                @relation("CampaignOwner", fields: [ownerId], references: [id])
-  recipients CampaignRecipient[]
+  template      Template            @relation(fields: [templateId], references: [id])
+  owner         User                @relation("CampaignOwner", fields: [ownerId], references: [id])
+  sendingDomain SendingDomain?      @relation(fields: [sendingDomainId], references: [id])
+  waNumber      WaNumber?           @relation(fields: [waNumberId], references: [id])
+  recipients    CampaignRecipient[]
+  conversations Conversation[]
+  messages      Message[]
 
   @@index([status])
   @@map("campaigns")
@@ -483,18 +522,29 @@ enum CampaignStatus {
 }
 
 model CampaignRecipient {
-  campaignId    String          @map("campaign_id") @db.Uuid
-  contactId     String          @map("contact_id") @db.Uuid
-  status        RecipientStatus @default(pending)
-  providerMsgId String?         @map("provider_msg_id")
-  sentAt        DateTime?       @map("sent_at")
-  deliveredAt   DateTime?       @map("delivered_at")
-  openedAt      DateTime?       @map("opened_at")
-  clickedAt     DateTime?       @map("clicked_at")
-  repliedAt     DateTime?       @map("replied_at")
-  bounced       Boolean         @default(false)
-  complained    Boolean         @default(false)
-  unsubscribed  Boolean         @default(false)
+  campaignId      String          @map("campaign_id") @db.Uuid
+  contactId       String          @map("contact_id") @db.Uuid
+  status          RecipientStatus @default(pending)
+  /// Opaque id used in tracking, unsubscribe and reply-to addresses
+  trackingToken   String          @unique @map("tracking_token")
+  /// Blind index of the address used (email or phone)
+  addressHash     String?         @map("address_hash")
+  /// One-sentence AI line, created once so the preview matches what is sent
+  personalisation String?
+  skipReason      String?         @map("skip_reason")
+  failureReason   String?         @map("failure_reason")
+  attempts        Int             @default(0)
+  providerMsgId   String?         @map("provider_msg_id")
+  queuedAt        DateTime?       @map("queued_at")
+  sentAt          DateTime?       @map("sent_at")
+  deliveredAt     DateTime?       @map("delivered_at")
+  readAt          DateTime?       @map("read_at")
+  openedAt        DateTime?       @map("opened_at")
+  clickedAt       DateTime?       @map("clicked_at")
+  repliedAt       DateTime?       @map("replied_at")
+  bounced         Boolean         @default(false)
+  complained      Boolean         @default(false)
+  unsubscribed    Boolean         @default(false)
 
   campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   contact  Contact  @relation(fields: [contactId], references: [id])
@@ -502,6 +552,7 @@ model CampaignRecipient {
   @@id([campaignId, contactId])
   @@index([providerMsgId])
   @@index([contactId])
+  @@index([campaignId, status])
   @@map("campaign_recipients")
 }
 
@@ -511,7 +562,10 @@ enum RecipientStatus {
   sent
   delivered
   failed
+  bounced
   skipped_suppressed
+  skipped_no_consent
+  skipped_no_address
 }
 
 // ───────────────────────── Conversations & CRO ─────────────────────────
@@ -525,16 +579,22 @@ model Conversation {
   assignedAgent       AgentKind          @default(cro) @map("assigned_agent")
   assignedUserId      String?            @map("assigned_user_id") @db.Uuid
   unansweredFollowups Int                @default(0) @map("unanswered_followups")
+  /// Email thread subject (replies keep it)
+  subject             String?
+  lastInboundAt       DateTime?          @map("last_inbound_at")
+  lastMessageAt       DateTime?          @map("last_message_at")
+  campaignId          String?            @map("campaign_id") @db.Uuid
   createdAt           DateTime           @default(now()) @map("created_at")
   updatedAt           DateTime           @updatedAt @map("updated_at")
 
+  campaign       Campaign?       @relation(fields: [campaignId], references: [id], onDelete: SetNull)
   contact        Contact         @relation(fields: [contactId], references: [id])
   assignedUser   User?           @relation("ConversationUser", fields: [assignedUserId], references: [id])
   messages       Message[]
   qualifications Qualification[]
 
   @@index([contactId, channel])
-  @@index([status])
+  @@index([status, lastMessageAt])
   @@map("conversations")
 }
 
@@ -558,11 +618,18 @@ model Message {
   /// @encrypted
   body           String
   providerMsgId  String?   @unique @map("provider_msg_id")
+  /// queued | sent | delivered | read | failed | received
   status         String?
   aiGenerated    Boolean   @default(false) @map("ai_generated")
+  templateId     String?   @map("template_id") @db.Uuid
+  campaignId     String?   @map("campaign_id") @db.Uuid
+  sentById       String?   @map("sent_by_id") @db.Uuid
+  error          String?
   createdAt      DateTime  @default(now()) @map("created_at")
 
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  template     Template?    @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  campaign     Campaign?    @relation(fields: [campaignId], references: [id], onDelete: SetNull)
 
   @@index([conversationId, createdAt])
   @@map("messages")
@@ -679,4 +746,121 @@ model Notification {
 
   @@index([userId, readAt, createdAt])
   @@map("notifications")
+}
+
+model SendingDomain {
+  id        String    @id @default(uuid()) @db.Uuid
+  domain    String    @unique
+  /// ses | smtp | mock
+  provider  String    @default("ses")
+  spfOk     Boolean?  @map("spf_ok")
+  dkimOk    Boolean?  @map("dkim_ok")
+  dmarcOk   Boolean?  @map("dmarc_ok")
+  /// What was found, and the records to add
+  details   Json?
+  checkedAt DateTime? @map("checked_at")
+  /// Warm-up caps across all campaigns
+  hourlyCap Int       @default(20) @map("hourly_cap")
+  dailyCap  Int       @default(100) @map("daily_cap")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  campaigns Campaign[]
+
+  @@map("sending_domains")
+}
+
+model WaNumber {
+  id             String   @id @default(uuid()) @db.Uuid
+  /// Meta phone number id
+  phoneNumberId  String   @unique @map("phone_number_id")
+  displayNumber  String   @map("display_number")
+  verifiedName   String?  @map("verified_name")
+  /// GREEN | YELLOW | RED | UNKNOWN
+  qualityRating  String   @default("UNKNOWN") @map("quality_rating")
+  messagingLimit String?  @map("messaging_limit")
+  /// active | paused | flagged
+  status         String   @default("active")
+  hourlyCap      Int      @default(30) @map("hourly_cap")
+  dailyCap       Int      @default(250) @map("daily_cap")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  campaigns Campaign[]
+
+  @@map("wa_numbers")
+}
+
+/// Every provider webhook event, stored once (provider + event id) and then processed.
+model ProviderEvent {
+  id            String    @id @default(uuid()) @db.Uuid
+  /// ses | meta | smtp | mock
+  provider      String
+  eventId       String    @map("event_id")
+  type          String
+  providerMsgId String?   @map("provider_msg_id")
+  occurredAt    DateTime  @map("occurred_at")
+  /// @encrypted (JSON text: payloads hold addresses and message bodies)
+  payload       String
+  attempts      Int       @default(0)
+  processedAt   DateTime? @map("processed_at")
+  error         String?
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  @@unique([provider, eventId])
+  @@index([processedAt, createdAt])
+  @@index([providerMsgId])
+  @@map("provider_events")
+}
+
+enum ConsentMode {
+  /// Cold messages allowed; every message carries an opt-out
+  opt_out_ok
+  /// Only contacts who opted in
+  consent_required
+  /// Never send
+  blocked
+}
+
+model ConsentRule {
+  id      String      @id @default(uuid()) @db.Uuid
+  /// ISO 3166-1 alpha-2, or "*" for every other country
+  country String
+  channel Channel
+  mode    ConsentMode
+  note    String?
+
+  @@unique([country, channel])
+  @@map("consent_rules")
+}
+
+model OptOutKeyword {
+  id       String @id @default(uuid()) @db.Uuid
+  /// Stored normalised (lower case, no diacritics or punctuation)
+  keyword  String @unique
+  /// en | ur | roman_ur
+  language String
+
+  @@map("opt_out_keywords")
+}
+
+/// Single row (id = 1): who the messages come from.
+model SendingSettings {
+  id                Int       @id @default(1)
+  senderName        String    @map("sender_name")
+  companyName       String    @map("company_name")
+  physicalAddress   String    @map("physical_address")
+  /// Local part of the From address, e.g. "hello"
+  fromLocalPart     String    @default("hello") @map("from_local_part")
+  /// Where replies go: reply+<token>@<replyDomain>
+  replyDomain       String?   @map("reply_domain")
+  /// Number for the "chat with us on WhatsApp" link, E.164
+  waClickToChat     String?   @map("wa_click_to_chat")
+  defaultDomainId   String?   @map("default_domain_id") @db.Uuid
+  defaultWaNumberId String?   @map("default_wa_number_id") @db.Uuid
+  /// null until an admin has saved real values; real sends need it
+  configuredAt      DateTime? @map("configured_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  @@map("sending_settings")
 }

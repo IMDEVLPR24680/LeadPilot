@@ -1,7 +1,8 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { COOKIES } from '@leadpilot/shared';
 
-const PUBLIC = ['/login', '/2fa'];
+// /u: the unsubscribe page linked from every email.
+const PUBLIC = ['/login', '/2fa', '/u'];
 
 /**
  * Coarse gate only: sends visitors without a session cookie to /login.

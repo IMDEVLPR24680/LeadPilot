@@ -121,5 +121,6 @@ export class PrivacyController {
 @Module({
   controllers: [LeadsController, PrivacyController],
   providers: [LeadsService, LeadImportService, PrivacyService],
+  exports: [LeadsService],
 })
 export class LeadsModule {}

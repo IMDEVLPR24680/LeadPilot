@@ -4,24 +4,6 @@ import { ComingSoon, RequirePage } from '@/components/page';
 
 /** Placeholder pages for later phases. Each is permission-gated like the real page will be. */
 const SECTIONS: Record<string, { title: string; phase: number; permission: PermissionKey; description: string }> = {
-  templates: {
-    title: 'Templates',
-    phase: 3,
-    permission: 'templates:read',
-    description: 'Industry-specific email templates and Meta-approved WhatsApp templates with approval status.',
-  },
-  campaigns: {
-    title: 'Campaigns',
-    phase: 3,
-    permission: 'campaigns:read',
-    description: 'Campaign builder, schedule, throttling, live stats and pause/resume, with automatic pauses on high bounce or complaint rates.',
-  },
-  conversations: {
-    title: 'Conversations',
-    phase: 4,
-    permission: 'conversations:read',
-    description: 'Unified email and WhatsApp inbox run by the CRO agent, with human takeover and the 24-hour window countdown.',
-  },
   'qualified-leads': {
     title: 'Qualified leads',
     phase: 4,

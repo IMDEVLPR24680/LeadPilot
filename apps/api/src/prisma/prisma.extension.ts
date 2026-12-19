@@ -10,6 +10,7 @@ export const ENCRYPTED_FIELDS: Record<string, readonly string[]> = {
   Company: ['email', 'phoneE164'],
   Contact: ['name', 'email', 'phoneE164'],
   Message: ['body'],
+  ProviderEvent: ['payload'],
 };
 
 /** Never written to audit_logs in clear. Encrypted fields are added automatically. */
@@ -28,7 +29,8 @@ const SINGLE_ROW_WITH_BEFORE = new Set(['update', 'upsert', 'delete']);
 
 /** Models whose writes are not audited by the generic layer. */
 // Notifications are UI state (read/unread); the events behind them are audited where they happen.
-const UNAUDITED_MODELS = new Set(['AuditLog', 'Notification']);
+// Provider events are themselves a log of what providers told us.
+const UNAUDITED_MODELS = new Set(['AuditLog', 'Notification', 'ProviderEvent']);
 
 const logger = new Logger('PrismaAudit');
 

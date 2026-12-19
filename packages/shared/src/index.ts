@@ -2,6 +2,7 @@ export * from './permissions';
 export * from './roles';
 export * from './schemas';
 export * from './leads';
+export * from './messaging';
 
 export const INDUSTRY_SEED = [
   { name: 'Textile', slug: 'textile', keywords: ['textile', 'fabric', 'garment', 'apparel', 'yarn', 'denim', 'knitwear', 'weaving'] },

@@ -12,6 +12,7 @@ from agents.categorise import (
     ProviderNotConfiguredError,
     build_categoriser,
 )
+from agents.personalise import PersonaliseRequest, PersonaliseResult, build_personaliser
 from agents.settings import get_settings
 
 log = logging.getLogger(__name__)
@@ -58,3 +59,23 @@ def classify(
     except Exception as err:
         log.exception("Categorisation failed")
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Categorisation failed") from err
+
+
+@app.post("/personalise", response_model=PersonaliseResult)
+def personalise(
+    req: PersonaliseRequest, x_service_token: Annotated[str | None, Header()] = None
+) -> PersonaliseResult:
+    """API -> agents: the optional one-sentence opener for an outreach email (brief 6.2).
+
+    A null line is a normal answer: the email is sent without it.
+    """
+    _check_token(x_service_token)
+    try:
+        personaliser = build_personaliser(get_settings())
+    except ProviderNotConfiguredError as err:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(err)) from err
+    try:
+        return personaliser.personalise(req)
+    except Exception as err:
+        log.exception("Personalisation failed")
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Personalisation failed") from err

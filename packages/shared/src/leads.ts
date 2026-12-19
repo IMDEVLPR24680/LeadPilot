@@ -150,7 +150,7 @@ export const createJobSchema = z.object({
 export interface SourceItem {
   id: string;
   name: string;
-  type: 'provider_api' | 'crawler' | 'import';
+  type: 'provider_api' | 'crawler' | 'import' | 'inbound';
   connector: ConnectorKind;
   baseUrl: string | null;
   status: 'active' | 'paused' | 'blocked';
@@ -276,7 +276,21 @@ export interface LeadDetail extends LeadListItem {
   editedFields: string[];
   lastSeenAt: string | null;
   retentionUntil: string | null;
-  contacts: { id: string; name: string | null; role: string | null; email: string | null; phone: string | null }[];
+  contacts: LeadContact[];
+}
+
+export interface LeadContact {
+  id: string;
+  name: string | null;
+  role: string | null;
+  email: string | null;
+  phone: string | null;
+  /** "General enquiries": made from the company's published email/phone for a campaign */
+  isGeneral: boolean;
+  optInStatus: 'unknown' | 'opted_in' | 'opted_out';
+  optInSource: string | null;
+  waOptInStatus: 'unknown' | 'opted_in' | 'opted_out';
+  waOptInSource: string | null;
 }
 
 // ── Privacy (data-subject requests) ──────────────────────────────────────────

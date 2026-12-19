@@ -38,6 +38,7 @@ cd services/extractor; uv sync; cd ../agents; uv sync; cd ../..
 | Whole stack in Docker | `pnpm stack:up` | same ports |
 | Whole stack + fixture sites | `docker compose --env-file .env -f infra/docker-compose.yml --profile app --profile fixtures up -d --build` | see [phase-2-demo.md](phase-2-demo.md) |
 | Stop Docker stack | `pnpm stack:down` | |
+| Send worker (campaigns, webhook retries) | `pnpm --filter @leadpilot/api start:worker` after a build, or just `pnpm dev` with `RUN_WORKERS=true` | Docker: `api-worker` |
 | Mail catcher | (with `db:up`) | http://localhost:8025 |
 
 The Docker `migrate` service applies migrations, or pushes the schema when no migration exists yet, then the audit trigger and the seed.
@@ -91,6 +92,25 @@ Passwords come from `SEED_ADMIN_PASSWORD` / `SEED_DEMO_PASSWORD` in `.env`.
 | `INTERNAL_SERVICE_TOKEN` | Shared by api, extractor and agents. At least 32 characters. |
 | `SCHEDULER_ENABLED` | Runs scheduled sources, re-dispatches stuck jobs and the daily retention sweep. Off in API tests. |
 
+**Messaging settings** (`.env`):
+
+| Variable | Meaning |
+|---|---|
+| `DRY_RUN` | `true` (default): SES and Meta are never called. SMTP still works when it points at a local catcher (Mailpit), otherwise mail goes to the mock outbox. |
+| `EMAIL_PROVIDER` | `smtp` (Mailpit in dev), `ses`, or `mock` (tests) |
+| `WHATSAPP_PROVIDER` | `mock` (default; play it from the WhatsApp simulator) or `meta` |
+| `RUN_WORKERS` | Runs the send queue and dispatcher in this process. In Docker only `api-worker` has it on. |
+| `TRACKING_SECRET` | Signs click-tracking links. At least 32 characters; changing it breaks links in emails already sent. |
+| `PUBLIC_BASE_URL` | Where unsubscribe and tracking links point (the web app's public URL) |
+| `SES_SNS_TOPIC_ARNS` | Comma-separated SNS topics whose SES notifications are accepted |
+| `META_ACCESS_TOKEN`, `META_WABA_ID`, `META_APP_SECRET`, `META_VERIFY_TOKEN` | See [whatsapp-integration.md](whatsapp-integration.md). Production refuses the `dev-` defaults. |
+
+**A campaign paused itself**: the reason is on the campaign page. *Bounce rate over 5%*: clean the audience (bad addresses are already suppressed), then resume once the rate is back under, or cancel. *Complaint rate over 0.1%*: stop and review the template and audience before sending again. *WhatsApp quality dropped*: the number is flagged; wait for Meta to restore GREEN (the daily poll or a webhook clears the flag), then resume.
+
+**Emails aren't going out**: is the campaign *running* and inside its send window? Check `docker compose logs api-worker`. Domain or number caps (Sending settings) are shared by every campaign. Failed jobs are kept in the BullMQ `send` queue (5 attempts with backoff) as the dead-letter list.
+
+**Someone asks to stop all messages**: add their email or phone on **Suppression list** (it also links and opts out the matching contact). Removing an entry is possible except for erasure requests; only do it when the person asks to hear from you again.
+
 **A source is blocked**: it hit a CAPTCHA or refused the crawler. Check the reason on the source card. Don't try to get around it: switch to a licensed data provider for that source, or remove it. **Unblock** returns it to *paused*.
 
 **A job is stuck in queued**: the extractor or worker is down, or Redis is unreachable. The API re-sends queued jobs every minute after 2 minutes. Check `docker compose logs extractor extractor-worker`. Cancel the job from Sources & jobs if needed; the worker stops at its next progress report.
@@ -103,6 +123,9 @@ Passwords come from `SEED_ADMIN_PASSWORD` / `SEED_DEMO_PASSWORD` in `.env`.
 
 | Symptom | Fix |
 |---|---|
+| Launch refused: identity / domain not verified | Expected with `DRY_RUN=false`: set the sending identity and pass the DNS check in Sending settings. |
+| Meta webhook returns 403 | `META_APP_SECRET` doesn't match the app, or a proxy changed the body. The signature is over the raw bytes. |
+| SES webhook returns 403 | Topic ARN not in `SES_SNS_TOPIC_ARNS`, or the SNS signature failed. |
 | `Invalid environment configuration` on API start | A required `.env` value is missing or a key isn't 32 bytes base64. |
 | Login works but every page bounces to /login | Browser blocked the `Secure` cookie: use `http://localhost`, not an IP address, or set `COOKIE_SECURE=false` locally. |
 | `CSRF_FAILED` | The request didn't send `X-CSRF-Token`; use the web client (`lib/api.ts`) or a Bearer token. |

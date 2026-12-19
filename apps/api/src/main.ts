@@ -9,7 +9,7 @@ import { buildOpenApi, configureApp } from './setup';
 
 async function bootstrap(): Promise<void> {
   const env = getEnv();
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: true, rawBody: true });
   app.useLogger(app.get(Logger));
   configureApp(app);
 

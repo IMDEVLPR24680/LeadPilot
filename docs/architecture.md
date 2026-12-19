@@ -92,6 +92,33 @@ sequenceDiagram
 
 Dedupe key: SHA-256 of the registrable domain, or of normalised name + E.164 phone + city when there is no website. A merge keeps the newest non-empty value for each field, except fields an admin edited by hand.
 
+## Messaging (Phase 3)
+
+```mermaid
+flowchart LR
+  UI[Console: templates, campaigns, inbox] --> API
+  API -->|launch: build recipients| DB[(Postgres)]
+  W[api-worker: dispatcher every 15s] -->|claim within throttle and caps| DB
+  W -->|jobs| Q[(Redis / BullMQ send)]
+  Q --> S[send service]
+  S -->|suppression + consent recheck| DB
+  S -->|personalise line| AG[agents /personalise]
+  S --> E[Email adapter: SES / SMTP / mock]
+  S --> WA[WhatsApp adapter: Meta / mock]
+  SES[SES → SNS] -->|signed| WH[webhooks]
+  META[Meta] -->|signed| WH
+  PUB[public: pixel, click, unsubscribe] --> EV
+  WH --> EV[events: store once, apply, retry]
+  EV --> DB
+  EV -->|bounce/complaint| AP[auto-pause]
+  EV -->|inbound| CONV[conversations, 24h window]
+```
+
+- Recipients are fixed at launch (one per company), with a per-recipient tracking token.
+- The dispatcher runs under a Redis lock, so several workers don't double-send; each recipient is claimed with a conditional update before it is queued.
+- Provider events are stored before they are applied; failures are retried by the worker and admins are told after five tries.
+- See [whatsapp-integration.md](whatsapp-integration.md) for the WhatsApp flow and [cost-model.md](cost-model.md) for costs.
+
 ## Request path (Phase 1)
 
 ```mermaid

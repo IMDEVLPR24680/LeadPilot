@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Field, Input, Select } from '@/components/ui/input';
 import { ConfidenceBadge, StatusBadge, statusLabel } from './badges';
+import { ContactsSection } from './contacts-section';
 
 const FIELD_LABELS: Record<string, string> = { name: 'name', website: 'website', email: 'email', phoneE164: 'phone', city: 'city', country: 'country' };
 const LAWFUL_LABELS: Record<string, string> = { legitimate_interest: 'Legitimate interest', consent: 'Consent', contract: 'Contract' };
@@ -241,21 +242,7 @@ export function LeadDialog({
                 {lead.placeId ? <Row label="Google place ID">{lead.placeId}</Row> : null}
               </dl>
             </section>
-            <section aria-label="Contacts">
-              <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Contacts</h3>
-              {lead.contacts.length ? (
-                <ul className="grid gap-2">
-                  {lead.contacts.map((c) => (
-                    <li key={c.id}>
-                      <div className="font-medium">{c.name ?? 'Unnamed'}</div>
-                      <div className="text-xs text-muted-foreground">{[c.role, c.email, c.phone].filter(Boolean).join(' · ')}</div>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-muted-foreground">None yet.</p>
-              )}
-            </section>
+            <ContactsSection lead={lead} editable={editable} onUpdated={setLead} />
           </aside>
         </div>
       )}

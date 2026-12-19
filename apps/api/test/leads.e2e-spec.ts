@@ -276,6 +276,8 @@ describe('blocked sources and notifications', () => {
   });
 
   it('a finished job with CAPTCHA sites tells admins', async () => {
+    // Start from an empty unread list, so older notifications can't crowd this one out.
+    await admin.send('post', '/notifications/all/read');
     const res = await internal('patch', `/internal/jobs/${jobId}`, { status: 'succeeded', stats: { captcha: 2 } });
     expect(res.body.status).toBe('succeeded');
     const notes = await admin.get('/notifications?unread=true');

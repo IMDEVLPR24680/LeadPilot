@@ -56,6 +56,17 @@ What is in place after Phase 1, and what later phases add. Checklist items from 
 - **CSV import and export**: imports are limited to 5,000 rows and validated per row; imported leads are recorded with `source_type = import` and the description the admin gives. Exports need `leads:export`, are audited (`lead.export`) and neutralise cells starting with `= + - @` (CSV injection).
 - **Service-to-service calls**: the extractor reaches the API only under `/internal/*`, which is outside the public `/api/v1` prefix, hidden from Swagger and requires `X-Service-Token` (`INTERNAL_SERVICE_TOKEN`, compared in constant time). The web proxy only forwards `/api/v1`, so `/internal` isn't reachable from a browser. In production, keep the token in Secrets Manager and the internal routes on the private network.
 
+## Messaging (Phase 3)
+
+- **Consent first.** Every send checks the global suppression list (all of the contact's addresses, both channels) at audience build **and** again just before sending. Country consent rules decide where cold email is allowed; WhatsApp needs an explicit opt-in with a recorded source.
+- **Opt-out.** Every email carries an unsubscribe link, `List-Unsubscribe` + `List-Unsubscribe-Post` (one-click), and the sender's postal address. Opt-out words in English, Urdu and Roman Urdu on either channel suppress the contact everywhere. Complaints suppress the contact; hard bounces suppress the address.
+- **Webhooks are verified before parsing**: SES via SNS signature (certificate only from `sns.<region>.amazonaws.com`, topic allow-list); Meta via `X-Hub-Signature-256` over the raw body and a constant-time verify-token check. Events are stored once (idempotent) with the payload encrypted.
+- **Tracking links are signed** (HMAC with `TRACKING_SECRET`), so the click redirect can't be used as an open redirect. Tokens are random (24 characters), not guessable IDs; the unsubscribe page shows only a masked address.
+- **Sending limits.** Per-campaign per-minute/per-day throttle, per-domain and per-number hourly/daily caps across campaigns, auto-pause on bounce > 5% or complaint > 0.1%, pause on a WhatsApp quality drop.
+- **`DRY_RUN=true`** (default) never calls SES or Meta. Dev simulators aren't registered in production.
+- **AI personalisation** is one sentence from lead fields only; a filter rejects numbers, links, prices, discounts, offers and deadlines, and falls back to no line.
+- Addresses in suppression, messages and provider payloads are encrypted; lookups use blind indexes.
+
 ## HTTP hardening
 
 - API: helmet defaults, `x-powered-by` off, CORS allow-list (`CORS_ORIGINS`) for direct callers, request ids, problem-style errors without internals, structured JSON logs with auth headers/cookies redacted.

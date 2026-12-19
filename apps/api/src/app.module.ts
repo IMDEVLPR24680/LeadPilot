@@ -18,6 +18,7 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { IndustriesModule } from './industries/industries.module';
 import { ExtractionModule } from './extraction/extraction.module';
 import { LeadsModule } from './leads/leads.module';
+import { MessagingModule } from './messaging/messaging.module';
 import { HealthController } from './health/health.controller';
 import { AuthGuard } from './rbac/auth.guard';
 import { PermissionsGuard } from './rbac/permissions.guard';
@@ -62,6 +63,7 @@ const env = getEnv();
     IndustriesModule,
     ExtractionModule,
     LeadsModule,
+    MessagingModule,
   ],
   controllers: [HealthController],
   providers: [
