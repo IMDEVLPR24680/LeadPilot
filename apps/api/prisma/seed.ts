@@ -335,6 +335,40 @@ async function seedCro() {
   }
 }
 
+/** Phase 5: platform settings and three example rules. Rules start switched off (decision 1.3). */
+async function seedAutomation() {
+  if (!(await prisma.appSettings.findUnique({ where: { id: 1 } }))) await prisma.appSettings.create({ data: { id: 1 } });
+  if (await prisma.automationRule.count()) return;
+  const wa = await prisma.template.findFirst({ where: { channel: 'whatsapp', waTemplateName: 'leadpilot_followup' }, select: { id: true } });
+  const rules = [
+    {
+      name: 'No reply in 3 days: WhatsApp follow-up',
+      description: 'The brief’s example rule. Contacts without a WhatsApp opt-in are skipped and logged, never messaged.',
+      triggerType: 'event' as const,
+      triggerConfig: { event: 'lead.no_response', days: 3, channel: 'email' },
+      conditionsJson: { match: 'all', conditions: [] },
+      actionsJson: wa ? [{ type: 'send_template', channel: 'whatsapp', templateId: wa.id }] : [],
+    },
+    {
+      name: 'Tag hot leads on handover',
+      description: 'When the CRO agent hands a lead over with a score of 85 or more, tag it “hot”.',
+      triggerType: 'event' as const,
+      triggerConfig: { event: 'lead.qualified' },
+      conditionsJson: { match: 'all', conditions: [{ field: 'score', op: 'gte', value: 85 }] },
+      actionsJson: [{ type: 'tag', add: ['hot'], remove: [] }],
+    },
+    {
+      name: 'Tag leads who click',
+      description: 'Anyone who clicks a link in an email gets the “engaged” tag, for filtering and later rules.',
+      triggerType: 'event' as const,
+      triggerConfig: { event: 'email.clicked' },
+      conditionsJson: { match: 'all', conditions: [] },
+      actionsJson: [{ type: 'tag', add: ['engaged'], remove: [] }],
+    },
+  ];
+  for (const r of rules) if (r.actionsJson.length) await prisma.automationRule.create({ data: { ...r, active: false } });
+}
+
 async function main() {
   const permIds = await seedPermissions();
   const roles = await seedRoles(permIds);
@@ -343,6 +377,7 @@ async function main() {
   await seedSources();
   await seedMessaging(industries);
   await seedCro();
+  await seedAutomation();
   await seedUsers(roles);
   const companies = await seedCompanies(industries);
   console.warn(`Seed complete: ${permIds.size} permissions, ${roles.size} roles, ${industries.size} industries, ${companies} new companies.`);

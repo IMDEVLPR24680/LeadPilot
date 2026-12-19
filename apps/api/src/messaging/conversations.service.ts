@@ -58,7 +58,7 @@ export class ConversationsService {
     return this.prisma.conversation.create({ data: { contactId, channel, campaignId: extra.campaignId ?? null, subject: extra.subject ?? null } });
   }
 
-  async recordOutbound(conversationId: string, m: { body: string; status: string; providerMsgId?: string | null; templateId?: string | null; campaignId?: string | null; sentById?: string | null; aiGenerated?: boolean; qualificationId?: string | null }) {
+  async recordOutbound(conversationId: string, m: { body: string; status: string; providerMsgId?: string | null; templateId?: string | null; campaignId?: string | null; sentById?: string | null; aiGenerated?: boolean; qualificationId?: string | null; automationRunId?: string | null }) {
     const msg = await this.prisma.message.create({
       data: {
         conversationId,
@@ -71,9 +71,10 @@ export class ConversationsService {
         sentById: m.sentById ?? null,
         aiGenerated: m.aiGenerated ?? false,
         qualificationId: m.qualificationId ?? null,
+        automationRunId: m.automationRunId ?? null,
       },
     });
-    await this.prisma.conversation.update({ where: { id: conversationId }, data: { lastMessageAt: msg.createdAt } });
+    await this.prisma.conversation.update({ where: { id: conversationId }, data: { lastMessageAt: msg.createdAt, lastOutboundAt: msg.createdAt } });
     return msg;
   }
 

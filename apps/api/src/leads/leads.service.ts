@@ -253,8 +253,8 @@ export class LeadsService {
     if (!found) throw new BadRequestException({ code: 'INDUSTRY_NOT_FOUND', message: 'Industry not found' });
   }
 
-  private async findScoped<I extends Prisma.CompanyInclude>(user: AuthUser, id: string, inc: I): Promise<CompanyRow> {
-    const row = await this.prisma.company.findFirst({ where: { AND: [await this.scope(user), { id }] }, include: inc });
+  private async findScoped(user: AuthUser, id: string, inc: Prisma.CompanyInclude): Promise<CompanyRow> {
+    const row: unknown = await this.prisma.company.findFirst({ where: { AND: [await this.scope(user), { id }] }, include: inc });
     if (!row) {
       // Don't reveal whether an out-of-scope lead exists.
       const exists = await this.base.company.count({ where: { id } });

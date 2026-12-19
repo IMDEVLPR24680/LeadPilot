@@ -57,8 +57,8 @@ export const NAV: NavSection[] = [
       { href: '/campaigns', label: 'Campaigns', icon: Megaphone, permissions: ['campaigns:read'] },
       { href: '/conversations', label: 'Conversations', icon: MessagesSquare, permissions: ['conversations:read'] },
       { href: '/qualified-leads', label: 'Qualified leads', icon: Trophy, permissions: ['crm:read'] },
-      { href: '/automation', label: 'Automation', icon: Workflow, permissions: ['automation:read'], phase: 5 },
-      { href: '/analytics', label: 'Analytics', icon: BarChart3, permissions: ['analytics:read'], phase: 5 },
+      { href: '/automation', label: 'Automation', icon: Workflow, permissions: ['automation:read'] },
+      { href: '/analytics', label: 'Analytics', icon: BarChart3, permissions: ['analytics:read'] },
     ],
   },
   {

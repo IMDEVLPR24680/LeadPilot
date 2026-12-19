@@ -9,6 +9,7 @@ import { EMAIL_PROVIDER } from '../messaging/tokens';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PRISMA } from '../prisma/prisma.module';
 import type { AppPrismaClient } from '../prisma/prisma.extension';
+import { AutomationOutbox } from '../automation/outbox';
 import { CrmPushService } from './crm-push.service';
 
 const LABELS: Record<string, string> = {
@@ -34,6 +35,7 @@ export class HandoverService {
     private readonly channels: ChannelsService,
     private readonly notifications: NotificationsService,
     private readonly push: CrmPushService,
+    private readonly outbox: AutomationOutbox,
   ) {}
 
   /**
@@ -112,6 +114,7 @@ export class HandoverService {
         });
       }
     }
+    if (!open) await this.outbox.emit('lead.qualified', { companyId: company.id, contactId: contact.id, conversationId: conversation.id, campaignId: conversation.campaignId });
     await this.push.push(lead.id);
     return lead;
   }

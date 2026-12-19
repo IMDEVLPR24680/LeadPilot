@@ -55,6 +55,7 @@ export const SYSTEM_ROLE_DEFINITIONS: SystemRoleDefinition[] = [
       'crm:update',
       'crm:assign',
       'automation:read',
+      'automation:manage',
       'analytics:read',
     ],
   },

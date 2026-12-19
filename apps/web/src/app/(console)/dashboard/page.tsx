@@ -8,13 +8,15 @@ import { useSession } from '@/lib/session';
 import { PageHeader } from '@/components/page';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { Kpi, percent } from '@/components/analytics/charts';
+import type { AnalyticsOverview } from '@leadpilot/shared';
 
 const PHASES = [
   { n: 1, name: 'Foundation', scope: 'Auth, 2FA, RBAC, audit, admin shell', done: true },
-  { n: 2, name: 'Extraction + DB', scope: 'Connectors, categorisation, dedupe, lead table', done: false },
-  { n: 3, name: 'Email + WhatsApp', scope: 'Adapters, templates, campaigns, tracking, suppression', done: false },
-  { n: 4, name: 'CRO + CRM', scope: 'AI agent, scoring, inbox, handover', done: false },
-  { n: 5, name: 'Automation + Analytics', scope: 'Rule engine, triggers, dashboards', done: false },
+  { n: 2, name: 'Extraction + DB', scope: 'Connectors, categorisation, dedupe, lead table', done: true },
+  { n: 3, name: 'Email + WhatsApp', scope: 'Adapters, templates, campaigns, tracking, suppression', done: true },
+  { n: 4, name: 'CRO + CRM', scope: 'AI agent, scoring, inbox, handover', done: true },
+  { n: 5, name: 'Automation + Analytics', scope: 'Rule engine, triggers, dashboards', done: true },
   { n: 6, name: 'Hardening + Launch', scope: 'Load test, backups, WAF, deploy', done: false },
 ];
 
@@ -26,6 +28,16 @@ export default function DashboardPage() {
       .then((h) => setDryRun(h.dryRun))
       .catch(() => setDryRun(null));
   }, []);
+  const [stats, setStats] = React.useState<AnalyticsOverview | null>(null);
+  const canStats = can('analytics:read');
+  React.useEffect(() => {
+    if (!canStats) return;
+    const day = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+    const to = new Date();
+    api<AnalyticsOverview>(`/analytics/overview?from=${day(new Date(to.getTime() - 6 * 86_400_000))}&to=${day(to)}`)
+      .then(setStats)
+      .catch(() => setStats(null));
+  }, [canStats]);
   return (
     <>
       <PageHeader title={`Welcome, ${me.name.split(' ')[0]}`} description="LeadPilot admin console" />
@@ -59,6 +71,23 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
       </div>
+
+      {stats ? (
+        <section className="mt-6" data-testid="dashboard-kpis">
+          <div className="mb-2 flex items-baseline justify-between">
+            <h2 className="text-sm font-semibold">Last 7 days</h2>
+            <Link href="/analytics" className="inline-flex items-center gap-1 text-sm text-primary hover:underline">
+              Analytics <ArrowRight className="size-3.5" />
+            </Link>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Kpi label="New leads" value={stats.funnel[0]!.count.toLocaleString()} />
+            <Kpi label="Messages sent" value={(stats.email.sent + stats.whatsapp.sent).toLocaleString()} hint={`${stats.email.sent} email · ${stats.whatsapp.sent} WhatsApp`} />
+            <Kpi label="Reply rate (email)" value={percent(stats.email.replied)} />
+            <Kpi label="Handed to sales" value={stats.cro.handovers.toLocaleString()} hint={`qualification rate ${percent(stats.cro.qualificationRate)}`} />
+          </div>
+        </section>
+      ) : null}
 
       <Card className="mt-6">
         <CardHeader>

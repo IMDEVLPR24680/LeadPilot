@@ -21,6 +21,9 @@ import { LeadsModule } from './leads/leads.module';
 import { MessagingModule } from './messaging/messaging.module';
 import { CrmModule } from './crm/crm.module';
 import { CroModule } from './cro/cro.module';
+import { OutboxModule } from './automation/outbox';
+import { AutomationModule } from './automation/automation.module';
+import { AnalyticsModule } from './analytics/analytics.module';
 import { HealthController } from './health/health.controller';
 import { AuthGuard } from './rbac/auth.guard';
 import { PermissionsGuard } from './rbac/permissions.guard';
@@ -66,6 +69,9 @@ const env = getEnv();
     ExtractionModule,
     LeadsModule,
     MessagingModule,
+    OutboxModule,
+    AutomationModule,
+    AnalyticsModule,
     CrmModule,
     CroModule,
   ],

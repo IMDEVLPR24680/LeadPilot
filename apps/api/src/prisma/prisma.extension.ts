@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { FieldCrypto } from '../common/crypto/field-crypto';
 import { RequestContext } from '../common/context/request-context';
+import { writeEvent } from '../automation/write-event';
 
 /** Fields stored as AES-256-GCM ciphertext. Keep in sync with `/// @encrypted` in schema.prisma. */
 export const ENCRYPTED_FIELDS: Record<string, readonly string[]> = {
@@ -34,7 +35,8 @@ const SINGLE_ROW_WITH_BEFORE = new Set(['update', 'upsert', 'delete']);
 /** Models whose writes are not audited by the generic layer. */
 // Notifications are UI state (read/unread); the events behind them are audited where they happen.
 // Provider events are themselves a log of what providers told us.
-const UNAUDITED_MODELS = new Set(['AuditLog', 'Notification', 'ProviderEvent']);
+// Outbox rows, rule-run records and metric roll-ups are logs themselves.
+const UNAUDITED_MODELS = new Set(['AuditLog', 'Notification', 'ProviderEvent', 'AutomationEvent', 'AutomationRun', 'MetricDaily']);
 
 const logger = new Logger('PrismaAudit');
 
@@ -107,6 +109,37 @@ export function redactForAudit(model: string, value: unknown): Prisma.InputJsonV
     return v;
   };
   return walk(value) as Prisma.InputJsonValue;
+}
+
+/**
+ * Rule-engine events for leads (brief §6.5), from every code path that writes companies:
+ * lead.created on create, lead.categorised when the industry is set or changes.
+ */
+async function emitLeadEvents(base: PrismaClient, operation: string, args: Record<string, unknown>, before: unknown, result: unknown): Promise<void> {
+  try {
+    const after = result as { id?: string; industryId?: string | null } | null;
+    if ((operation === 'create' || operation === 'upsert') && after?.id) {
+      const existed = operation === 'upsert' && before;
+      if (!existed) await writeEvent(base, 'lead.created', { companyId: after.id });
+      if (after.industryId && (!existed || (before as { industryId?: string | null }).industryId !== after.industryId)) {
+        await writeEvent(base, 'lead.categorised', { companyId: after.id });
+      }
+      return;
+    }
+    if (operation === 'update' && after?.id && after.industryId && (before as { industryId?: string | null } | undefined)?.industryId !== after.industryId) {
+      await writeEvent(base, 'lead.categorised', { companyId: after.id });
+      return;
+    }
+    if (operation === 'updateMany') {
+      const data = args.data as { industryId?: unknown } | undefined;
+      const where = args.where as { id?: string | { in?: string[] } } | undefined;
+      if (typeof data?.industryId !== 'string') return;
+      const ids = typeof where?.id === 'string' ? [where.id] : (where?.id?.in ?? []);
+      for (const id of ids) await writeEvent(base, 'lead.categorised', { companyId: id });
+    }
+  } catch (err) {
+    logger.error({ err, operation }, 'Failed to record a lead event');
+  }
 }
 
 function entityIdOf(result: unknown, where: unknown): string | undefined {
@@ -199,6 +232,8 @@ export function createAppPrisma(base: PrismaClient, crypto: FieldCrypto) {
               logger.error({ err, model, operation }, 'Failed to write audit log');
             }
           }
+
+          if (model === 'Company' && isWrite) await emitLeadEvents(base, operation, args as Record<string, unknown>, before, result);
 
           return decryptDeep(crypto, result);
         },

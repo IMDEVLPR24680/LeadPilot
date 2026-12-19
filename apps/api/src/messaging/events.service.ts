@@ -11,6 +11,7 @@ import { CampaignMetricsService } from './campaign-metrics.service';
 import { ChannelsService, isQualityDowngrade } from './channels.service';
 import { ConversationsService } from './conversations.service';
 import { CroQueue } from './cro.queue';
+import { AutomationOutbox } from '../automation/outbox';
 import type { EmailEvent } from './providers/email.provider';
 import type { WaEvent } from './providers/whatsapp.provider';
 import { SendQueue } from './send.queue';
@@ -42,6 +43,7 @@ export class EventsService {
     private readonly audit: AuditService,
     private readonly queue: SendQueue,
     private readonly cro: CroQueue,
+    private readonly outbox: AutomationOutbox,
   ) {}
 
   async ingestEmail(provider: string, events: EmailEvent[]): Promise<{ stored: number; duplicates: number }> {
@@ -143,9 +145,12 @@ export class EventsService {
         break;
       case 'open':
         await this.prisma.campaignRecipient.update({ where: key, data: { openedAt: r.openedAt ?? e.occurredAt } });
+        if (!r.openedAt) await this.outbox.emit('email.opened', { contactId: r.contactId, campaignId: r.campaignId });
         break;
       case 'click':
         await this.prisma.campaignRecipient.update({ where: key, data: { clickedAt: r.clickedAt ?? e.occurredAt, openedAt: r.openedAt ?? e.occurredAt } });
+        if (!r.openedAt) await this.outbox.emit('email.opened', { contactId: r.contactId, campaignId: r.campaignId });
+        await this.outbox.emit('email.clicked', { contactId: r.contactId, campaignId: r.campaignId });
         break;
       case 'bounce': {
         await this.prisma.campaignRecipient.update({ where: key, data: { bounced: true, status: 'bounced', failureReason: e.detail ?? 'Bounced' } });
@@ -173,6 +178,7 @@ export class EventsService {
           await this.prisma.campaignRecipient.update({ where: key, data: { unsubscribed: true } });
           await this.suppression.suppressContact(r.contactId, 'unsubscribe', 'email reply');
         } else {
+          await this.outbox.emit('email.replied', { contactId: r.contactId, conversationId: conversation.id, campaignId: r.campaignId });
           await this.askAgent(conversation.id, e.occurredAt);
         }
         break;
@@ -263,6 +269,7 @@ export class EventsService {
         data: { waOptInStatus: 'opted_in', waOptInSource: contact.waOptInSource ?? 'Messaged us on WhatsApp', waOptInAt: contact.waOptInAt ?? e.occurredAt },
       });
     }
+    await this.outbox.emit('wa.replied', { contactId: contact.id, conversationId: conversation.id, campaignId: latest?.campaignId ?? null });
     await this.askAgent(conversation.id, e.occurredAt);
   }
 

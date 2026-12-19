@@ -4,6 +4,7 @@ export * from './schemas';
 export * from './leads';
 export * from './messaging';
 export * from './cro';
+export * from './automation';
 
 export const INDUSTRY_SEED = [
   { name: 'Textile', slug: 'textile', keywords: ['textile', 'fabric', 'garment', 'apparel', 'yarn', 'denim', 'knitwear', 'weaving'] },

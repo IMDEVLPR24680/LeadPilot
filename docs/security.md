@@ -78,6 +78,15 @@ What is in place after Phase 1, and what later phases add. Checklist items from 
 - **Cost cap.** A daily budget stops all AI calls when reached.
 - AI drafts, handover summaries, CRM notes and connector config are AES-256-GCM encrypted. The agents service is called with the shared service token; it stores nothing.
 
+## Automation and analytics (Phase 5)
+
+- **Consent first.** Every automated message goes through the Phase 3 send path, so the suppression list, country consent rules, the WhatsApp 24-hour window and `DRY_RUN` all apply. WhatsApp follow-ups go only to contacts with a WhatsApp opt-in, using Meta-approved templates. Others are skipped and logged, never sent.
+- **Volume limits.** At most one automated message per contact per 24 hours across rules; none after 3 unanswered follow-ups (brief §6.4); only in send hours; domain and number caps are shared with campaigns, so campaign auto-pause (bounce > 5 %, complaints > 0.1 %) still protects reputation.
+- **Change control.** New rules start switched off; only *automation:manage* (Super Admin, Admin, Campaign Manager) can change them. Dry run, preview and a global kill switch exist. Rule changes and every action a rule takes are in the audit log.
+- **No PII in the outbox.** `automation_events` holds ids only; the run log shows company names to users who can read automation.
+- **Analytics** shows aggregates only and needs *analytics:read*.
+- **Permission cache.** Role permissions cached in Redis are cleared when the API starts, so a grant changed by a migration applies at once.
+
 ## HTTP hardening
 
 - API: helmet defaults, `x-powered-by` off, CORS allow-list (`CORS_ORIGINS`) for direct callers, request ids, problem-style errors without internals, structured JSON logs with auth headers/cookies redacted.

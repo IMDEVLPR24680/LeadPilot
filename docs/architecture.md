@@ -141,6 +141,26 @@ flowchart LR
 - Each turn writes a `qualifications` row with the signals, the code score, the model's own score, tokens and cost.
 - AI drafts, handover summaries, CRM notes and connector settings are encrypted at rest like other PII.
 
+## Automation and analytics (Phase 5)
+
+```mermaid
+flowchart LR
+  W[API writes: Prisma extension for leads, tracking, replies, handover] -->|ids only| O[(automation_events outbox)]
+  O --> F[engine feeders: outbox every 5 s, no-reply sweep every 15 min, cron tick every minute]
+  F -->|conditions hold; unique rule + key| R[(automation_runs)]
+  R --> Q[(BullMQ automation)]
+  Q --> X[api-worker: execute actions]
+  X -->|send_template| SQ[send queue: suppression, consent, window, caps, DRY_RUN]
+  X --> AU[audit_logs]
+  X -->|5 failures| DL[dead letter + notification]
+  DB[(Postgres)] --> AN[analytics: live totals; metrics_daily for closed days]
+  AN --> UI[Console: Automation, Analytics, dashboard tiles]
+```
+
+- Rules are `conditions → actions` with event or time triggers; runs are deduplicated per rule and key, retried with exponential backoff, and kept as dead letters after 5 failures. See [automation.md](automation.md).
+- Automated messages reuse the Phase 3 send path and add their own limits: 1 per contact per 24 h, 3 unanswered follow-ups, send hours, shared caps, WhatsApp opt-in only.
+- Analytics counts live in the business time zone (app setting, default Asia/Karachi). See [analytics.md](analytics.md).
+
 ## Request path (Phase 1)
 
 ```mermaid

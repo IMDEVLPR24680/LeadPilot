@@ -131,6 +131,23 @@ Everything else (modes, reply delay, budget, handover score, weights, escalation
 
 **External CRM push failed**: the lead page shows the error; it is retried every minute while a connector is set, or click **Retry**.
 
+**A rule didn't fire** (Automation → Run log, filter by the rule):
+- Is the rule **On**, and is automation not paused (red banner)?
+- Did the lead match the conditions? Leads that don't match get no run; **Preview** in the rule shows who matches now.
+- "No reply" rules look only up to 7 days past their X days, and fire once per message we sent.
+- Scheduled rules use the business time zone and don't replay ticks from before they were switched on.
+- The engine runs on `api-worker`: `docker compose logs api-worker`.
+
+**A run says "Waiting for send hours"**: it goes out when the campaign's send window, or 9:00–18:00 on working days in the contact's country, opens. Nothing to do.
+
+**Runs are skipped**: the reason is on each run. The common ones are expected: *No WhatsApp opt-in*; *Already sent an automated message… in the last 24 hours*; *3 follow-ups already sent without a reply*; *On the suppression list*.
+
+**Failed runs** (dead letters, after 5 tries): the error is on the run, and managers get a notification. Fix the cause (a deleted template, a provider down), then **Retry**, or **Dismiss** it.
+
+**Stop all automation now**: Automation → Settings → **Pause automation**. Events during the pause are not replayed.
+
+**Dashboard numbers look stale for past days**: Analytics → **Recount** drops the cached days in the range. Totals are always live; only the day-by-day charts are cached.
+
 **A source is blocked**: it hit a CAPTCHA or refused the crawler. Check the reason on the source card. Don't try to get around it: switch to a licensed data provider for that source, or remove it. **Unblock** returns it to *paused*.
 
 **A job is stuck in queued**: the extractor or worker is down, or Redis is unreachable. The API re-sends queued jobs every minute after 2 minutes. Check `docker compose logs extractor extractor-worker`. Cancel the job from Sources & jobs if needed; the worker stops at its next progress report.
