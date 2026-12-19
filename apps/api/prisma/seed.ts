@@ -33,8 +33,13 @@ const prisma = createAppPrisma(base, crypto);
 const ARGON = { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 } as const;
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
+/** Permission keys added since the last seed run (granted to system roles below). */
+const newPermissionKeys = new Set<string>();
+
 async function seedPermissions() {
+  const known = new Set((await prisma.permission.findMany({ select: { key: true } })).map((p) => p.key));
   for (const key of ALL_PERMISSIONS) {
+    if (!known.has(key)) newPermissionKeys.add(key);
     const [resource, action] = key.split(':') as [string, string];
     await prisma.permission.upsert({
       where: { key },
@@ -56,12 +61,15 @@ async function seedRoles(permIds: Map<string, string>) {
       }));
     roles.set(def.slug, role.id);
 
-    // New role: default grants. Super Admin: always every permission.
-    if (!existing || def.slug === 'super_admin') {
+    // New role: default grants. Super Admin: always every permission. Other existing
+    // roles get only permissions new in this release, so an admin's removals stick.
+    const isFull = !existing || def.slug === 'super_admin';
+    const wanted = isFull ? def.permissions : def.permissions.filter((k) => newPermissionKeys.has(k));
+    if (wanted.length) {
       const have = new Set(
         (await prisma.rolePermission.findMany({ where: { roleId: role.id }, select: { permissionId: true } })).map((r) => r.permissionId),
       );
-      const missing = def.permissions.map((k) => permIds.get(k)!).filter((id) => id && !have.has(id));
+      const missing = wanted.map((k) => permIds.get(k)!).filter((id) => id && !have.has(id));
       if (missing.length) {
         await prisma.rolePermission.createMany({ data: missing.map((permissionId) => ({ roleId: role.id, permissionId })) });
       }
@@ -168,6 +176,9 @@ async function seedCompanies(industries: Map<string, string>) {
           country,
           industryId: industries.get(slug)!,
           industryConfidence: 0.95,
+          categoryMethod: 'rule',
+          categoryReason: 'Seed data',
+          lastSeenAt: new Date(),
           sourceId: source.id,
           sourceType: 'provider_api',
           sourceUrl: `https://${domain}`,
@@ -192,11 +203,48 @@ async function seedCompanies(industries: Map<string, string>) {
   return n;
 }
 
+/** Discovery source (Google Places, place IDs only) and a paused directory-crawler template. */
+async function seedSources() {
+  const defs = [
+    {
+      name: 'Google Places (discovery)',
+      type: 'provider_api' as const,
+      connector: 'places_discovery' as const,
+      baseUrl: 'https://places.googleapis.com',
+      status: 'active' as const,
+      config: {},
+      defaultQuery: { text: 'textile companies', city: 'Karachi', country: 'PK', maxResults: 20 },
+    },
+    {
+      name: 'Business directory (template)',
+      type: 'crawler' as const,
+      connector: 'directory_crawler' as const,
+      baseUrl: 'https://directory.example',
+      status: 'paused' as const,
+      config: {
+        startUrls: ['https://directory.example/textiles'],
+        itemSelector: '.listing',
+        nameSelector: '.listing-name',
+        websiteSelector: 'a.listing-website',
+        phoneSelector: '.listing-phone',
+        nextPageSelector: 'a.next',
+        maxPages: 3,
+      },
+      defaultQuery: { text: 'textile', city: 'Karachi', country: 'PK', maxResults: 20 },
+    },
+  ];
+  for (const d of defs) {
+    if (await prisma.source.findFirst({ where: { name: d.name } })) continue;
+    await prisma.source.create({ data: d });
+  }
+}
+
 async function main() {
   const permIds = await seedPermissions();
   const roles = await seedRoles(permIds);
   const industries = await seedIndustriesAndGroups();
   await seedSecuritySettings();
+  await seedSources();
   await seedUsers(roles);
   const companies = await seedCompanies(industries);
   console.warn(`Seed complete: ${permIds.size} permissions, ${roles.size} roles, ${industries.size} industries, ${companies} new companies.`);

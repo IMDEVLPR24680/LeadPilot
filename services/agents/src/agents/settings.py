@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     anthropic_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
     ollama_base_url: str = "http://localhost:11434"
+    # Shared secret for service-to-service calls.
+    internal_service_token: SecretStr | None = None
 
 
 @lru_cache

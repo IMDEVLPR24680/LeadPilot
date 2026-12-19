@@ -25,6 +25,8 @@ env:
   SEED_ADMIN_EMAIL: admin@leadpilot.local
   SEED_ADMIN_PASSWORD: Ci-Admin-Pass-2026!
   SEED_DEMO_PASSWORD: Ci-Demo-Pass-2026!
+  INTERNAL_SERVICE_TOKEN: ci-internal-service-token-not-a-secret-0003
+  SCHEDULER_ENABLED: "false"
 
 jobs:
   ts:
@@ -82,21 +84,27 @@ jobs:
     env:
       # The compose stack is seeded from .env.example's dev values.
       SEED_DEMO_PASSWORD: ChangeMe!Demo2026
+      SEED_ADMIN_PASSWORD: ChangeMe!Admin2026
       # The suite signs in more than 5 times a minute from one IP.
       AUTH_RATE_LIMIT_PER_MINUTE: "60"
+      # Extraction runs offline: recorded Places results and the fixture company sites.
+      PLACES_MODE: fixture
+      EMAIL_MX_CHECK: "false"
+      CRAWL_DELAY_SECONDS: "0.5"
+      SCHEDULER_ENABLED: "true"
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v5
         with: { node-version-file: .nvmrc, cache: pnpm }
       - run: cp .env.example .env
-      - run: docker compose --env-file .env -f infra/docker-compose.yml --profile app up -d --build --wait
+      - run: docker compose --env-file .env -f infra/docker-compose.yml --profile app --profile fixtures up -d --build --wait
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @leadpilot/web exec playwright install --with-deps chromium
       - run: pnpm --filter @leadpilot/web test:e2e
         env: { E2E_BASE_URL: "http://localhost:3000" }
       - if: failure()
-        run: docker compose --env-file .env -f infra/docker-compose.yml --profile app logs --no-color > compose.log
+        run: docker compose --env-file .env -f infra/docker-compose.yml --profile app --profile fixtures logs --no-color > compose.log
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

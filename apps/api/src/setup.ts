@@ -1,4 +1,4 @@
-import type { INestApplication } from '@nestjs/common';
+import { RequestMethod, type INestApplication } from '@nestjs/common';
 import { DocumentBuilder, OpenAPIObject, SwaggerModule } from '@nestjs/swagger';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
@@ -20,7 +20,9 @@ export function configureApp(app: NestExpressApplication): void {
   // First middleware: everything after it (logging, guards, Prisma audit) sees the request context.
   const requestContext = new RequestContextMiddleware();
   app.use(requestContext.use.bind(requestContext));
-  app.setGlobalPrefix(API_PREFIX.replace(/^\//, ''));
+  // /internal/* (service-to-service) stays outside the public prefix, so the web
+  // proxy and the public load balancer, which only forward /api/v1/*, never reach it.
+  app.setGlobalPrefix(API_PREFIX.replace(/^\//, ''), { exclude: [{ path: 'internal/{*rest}', method: RequestMethod.ALL }] });
   app.use(helmet());
   app.use(cookieParser());
   app.enableCors({

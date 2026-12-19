@@ -55,9 +55,4 @@ export class GroupsController {
     return this.groups.setMembers(id, body.userIds);
   }
 
-  /** Lookup for the group form's industry picker. */
-  @Get('industries')
-  industries() {
-    return this.groups.industries();
-  }
 }

@@ -32,7 +32,7 @@ function Settings() {
 
   return (
     <>
-      <PageHeader title="Security settings" description="Password policy, lockout and 2FA enforcement." />
+      <PageHeader title="Security settings" description="Password policy, lockout, 2FA enforcement and lead retention." />
       {notice ? (
         <Alert variant={notice.kind} className="mb-4">
           {notice.text}
@@ -48,6 +48,7 @@ function Settings() {
             passwordHistoryCount: Number(f.get('passwordHistoryCount')),
             lockoutThreshold: Number(f.get('lockoutThreshold')),
             lockoutMinutes: Number(f.get('lockoutMinutes')),
+            leadRetentionDays: Number(f.get('leadRetentionDays')),
             require2faRoles: roles.data ? [...f.getAll('require2faRoles').map(String), 'super_admin'].filter((v, i, a) => a.indexOf(v) === i) : s.require2faRoles,
           };
           setBusy(true);
@@ -87,6 +88,19 @@ function Settings() {
               </Field>
               <Field label="Lockout duration (minutes)" htmlFor="lm">
                 <Input id="lm" name="lockoutMinutes" type="number" min={1} max={1440} defaultValue={s.lockoutMinutes} />
+              </Field>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle>Lead retention</CardTitle>
+              <CardDescription>
+                Leads nobody has worked on are deleted this many days after they were last seen (GDPR storage limitation). Leads handed to the CRM are kept.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-4 sm:grid-cols-2">
+              <Field label="Keep unworked leads for (days)" htmlFor="ret">
+                <Input id="ret" name="leadRetentionDays" type="number" min={30} max={3650} defaultValue={s.leadRetentionDays} />
               </Field>
             </CardContent>
           </Card>

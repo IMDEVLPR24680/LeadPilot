@@ -177,6 +177,8 @@ export const securitySettingsSchema = z.object({
   lockoutThreshold: z.number().int().min(3).max(20),
   lockoutMinutes: z.number().int().min(1).max(1440),
   require2faRoles: z.array(z.string()),
+  /** Leads not contacted or qualified are deleted this many days after collection. */
+  leadRetentionDays: z.number().int().min(30).max(3650),
 });
 export type SecuritySettings = z.infer<typeof securitySettingsSchema>;
 
@@ -186,6 +188,7 @@ export const DEFAULT_SECURITY_SETTINGS: SecuritySettings = {
   lockoutThreshold: 5,
   lockoutMinutes: 15,
   require2faRoles: ['super_admin', 'admin'],
+  leadRetentionDays: 730,
 };
 
 export const auditQuerySchema = z.object({

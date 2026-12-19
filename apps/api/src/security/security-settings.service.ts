@@ -21,7 +21,7 @@ export class SecuritySettingsService {
 
   async get(): Promise<SecuritySettings> {
     const cached = await this.redis.get(CACHE_KEY).catch(() => null);
-    if (cached) return JSON.parse(cached) as SecuritySettings;
+    if (cached) return { ...DEFAULT_SECURITY_SETTINGS, ...(JSON.parse(cached) as Partial<SecuritySettings>) };
 
     const row = await this.prisma.securitySetting.findUnique({ where: { key: ROW_KEY } });
     const parsed = securitySettingsSchema.safeParse({ ...DEFAULT_SECURITY_SETTINGS, ...((row?.value as object) ?? {}) });

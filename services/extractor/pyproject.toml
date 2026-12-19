@@ -8,6 +8,13 @@ dependencies = [
   "uvicorn[standard]>=0.37,<1",
   "pydantic>=2.11,<3",
   "pydantic-settings>=2.11,<3",
+  "scrapy>=2.13,<3",
+  "celery[redis]>=5.5,<6",
+  "phonenumbers>=9,<10",
+  "email-validator>=2.2,<3",
+  "dnspython>=2.7,<3",
+  "tldextract>=5.3,<6",
+  "httpx>=0.28,<1",
 ]
 
 [dependency-groups]
@@ -44,3 +51,12 @@ mypy_path = "src"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+[[tool.mypy.overrides]]
+# Celery ships no type information.
+module = ["celery", "celery.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["extractor.worker"]
+disallow_untyped_decorators = false

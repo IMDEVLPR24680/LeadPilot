@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD } from '@nestjs/core';
+import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { LoggerModule } from 'nestjs-pino';
 import { getEnv } from './config/env';
@@ -13,6 +14,10 @@ import { UsersModule } from './users/users.module';
 import { RolesModule } from './roles/roles.module';
 import { GroupsModule } from './groups/groups.module';
 import { SecurityModule } from './security/security.module';
+import { NotificationsModule } from './notifications/notifications.module';
+import { IndustriesModule } from './industries/industries.module';
+import { ExtractionModule } from './extraction/extraction.module';
+import { LeadsModule } from './leads/leads.module';
 import { HealthController } from './health/health.controller';
 import { AuthGuard } from './rbac/auth.guard';
 import { PermissionsGuard } from './rbac/permissions.guard';
@@ -52,6 +57,11 @@ const env = getEnv();
     RolesModule,
     GroupsModule,
     SecurityModule,
+    ScheduleModule.forRoot(),
+    NotificationsModule,
+    IndustriesModule,
+    ExtractionModule,
+    LeadsModule,
   ],
   controllers: [HealthController],
   providers: [

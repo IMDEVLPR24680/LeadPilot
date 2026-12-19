@@ -4,18 +4,6 @@ import { ComingSoon, RequirePage } from '@/components/page';
 
 /** Placeholder pages for later phases. Each is permission-gated like the real page will be. */
 const SECTIONS: Record<string, { title: string; phase: number; permission: PermissionKey; description: string }> = {
-  leads: {
-    title: 'Leads',
-    phase: 2,
-    permission: 'leads:read',
-    description: 'Categorised, de-duplicated lead database with filters, inline edit, re-categorisation, bulk actions and CSV import/export.',
-  },
-  sources: {
-    title: 'Sources & extraction jobs',
-    phase: 2,
-    permission: 'sources:read',
-    description: 'Licensed provider APIs and polite crawlers, their status (including blocked sources) and job history.',
-  },
   templates: {
     title: 'Templates',
     phase: 3,

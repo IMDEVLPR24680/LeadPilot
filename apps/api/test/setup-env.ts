@@ -9,6 +9,8 @@ const defaults: Record<string, string> = {
   DATA_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
   BLIND_INDEX_KEY: Buffer.alloc(32, 9).toString('base64'),
   COOKIE_SECURE: 'false',
+  INTERNAL_SERVICE_TOKEN: 'test-internal-service-token-0123456789abcdef',
+  SCHEDULER_ENABLED: 'false',
   LOG_LEVEL: 'warn',
   LOG_PRETTY: 'false',
   SEED_ADMIN_EMAIL: 'admin@leadpilot.local',

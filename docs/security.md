@@ -44,6 +44,18 @@ What is in place after Phase 1, and what later phases add. Checklist items from 
 - `audit_logs` is append-only: a database trigger rejects UPDATE, DELETE and TRUNCATE (`apps/api/prisma/sql/001_audit_append_only.sql`).
 - The audit row is written right after the write, outside the caller's transaction. A write that is later rolled back still leaves its audit row, which records the attempt.
 
+## Lead data and extraction (Phase 2)
+
+- **Provenance on every lead**: `source_url`, `source_type` (crawler, provider API or CSV import), `collected_at`, `last_seen_at` and `lawful_basis` (default legitimate interest, B2B). The lead dialog shows them.
+- **What is stored from Google Places**: only the place ID, which Google's terms allow keeping. Name, phone, email and address come from the company's own public website.
+- **Polite crawling, no evasion**: robots.txt is obeyed; one request at a time per domain with a delay (`CRAWL_DELAY_SECONDS`, default 5) and AutoThrottle; a clear `LeadPilotBot/<version> (+contact URL)` User-Agent; no cookies; at most 5 pages per site. 429 and 403 are retried at most 3 times with `Retry-After` or exponential backoff, then the site is skipped. There is no proxy rotation, fingerprint spoofing or CAPTCHA solving.
+- **CAPTCHA handling**: a CAPTCHA on a company site skips that site and counts it in the job stats; admins with `sources:manage` get a notification. A CAPTCHA on a directory source sets the source to `blocked`, fails the job and notifies admins. A blocked source can't run again until an admin unblocks it (it comes back paused), so the admin can move to a licensed data-provider API instead.
+- **Untrusted website text**: page text sent to the LLM classifier is wrapped as data with an instruction never to follow it. The classifier can only answer with one of the configured industries (JSON schema enum); anything else becomes "Other".
+- **Data-subject requests**: `POST /privacy/export` and `/privacy/erase` (permission `privacy:manage`, Data requests page). Matching uses the blind index, so it is exact. Erasure deletes matching contacts, clears the email/phone on company records and adds the values to the global suppression list (reason `dsr_delete`) so no channel contacts them again. Each request writes an audit event.
+- **Retention**: a daily job (03:00, Redis-locked so one API instance runs it) deletes leads nobody has worked on (status new, review or active, no CRM lead) whose last-seen date is older than `leadRetentionDays` (Security settings, default 730). Each run writes one `lead.retention_purge` audit event with the count.
+- **CSV import and export**: imports are limited to 5,000 rows and validated per row; imported leads are recorded with `source_type = import` and the description the admin gives. Exports need `leads:export`, are audited (`lead.export`) and neutralise cells starting with `= + - @` (CSV injection).
+- **Service-to-service calls**: the extractor reaches the API only under `/internal/*`, which is outside the public `/api/v1` prefix, hidden from Swagger and requires `X-Service-Token` (`INTERNAL_SERVICE_TOKEN`, compared in constant time). The web proxy only forwards `/api/v1`, so `/internal` isn't reachable from a browser. In production, keep the token in Secrets Manager and the internal routes on the private network.
+
 ## HTTP hardening
 
 - API: helmet defaults, `x-powered-by` off, CORS allow-list (`CORS_ORIGINS`) for direct callers, request ids, problem-style errors without internals, structured JSON logs with auth headers/cookies redacted.
@@ -67,7 +79,7 @@ What is in place after Phase 1, and what later phases add. Checklist items from 
 | Daily DB backups + tested restore | P6 |
 | WAF / DDoS (CloudFront + AWS WAF) | P6 |
 | Rate limiting | Done (single instance); Redis-backed P6 |
-| Input validation (zod) | Done |
+| Input validation (zod) | Done (API, extractor and agents) |
 | CORS allow-list | Done |
 | Dependency scanning in CI | Done (pnpm audit, pip-audit, gitleaks, Trivy) |
-| Verified webhook signatures | P3 (no webhooks yet) |
+| Verified webhook signatures | P3 (no webhooks yet). Internal service calls use a shared token. |

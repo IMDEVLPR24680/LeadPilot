@@ -45,6 +45,11 @@ export const envSchema = z.object({
   LOG_PRETTY: bool.default(false),
   /** Per-IP attempts per minute on credential endpoints. Raise only for automated test runs. */
   AUTH_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).default(5),
+  /** Shared secret for service-to-service calls (API ↔ extractor ↔ agents). */
+  INTERNAL_SERVICE_TOKEN: z.string().min(32),
+  EXTRACTOR_URL: z.url().default('http://localhost:8001'),
+  /** Runs scheduled sources and the retention sweep. Off in tests. */
+  SCHEDULER_ENABLED: bool.default(true),
 });
 
 export type Env = z.infer<typeof envSchema>;

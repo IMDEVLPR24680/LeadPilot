@@ -32,8 +32,11 @@ cd services/extractor; uv sync; cd ../agents; uv sync; cd ../..
 |---|---|---|
 | API + web with hot reload | `pnpm dev` | http://localhost:3000 (console), http://localhost:4000/docs (Swagger) |
 | Extractor | `cd services/extractor; uv run uvicorn extractor.main:app --reload --port 8001 --app-dir src` | http://localhost:8001/health |
+| Extraction worker | `cd services/extractor; uv run celery -A extractor.worker worker -Q extraction -c 1 --pool solo` | |
+| Fixture websites (offline extraction) | `cd services/extractor; uv run python -m extractor.fixtures.server --port 8080` | needs `*.test` hosts: in Docker use `--profile fixtures` |
 | Agents | `cd services/agents; uv run uvicorn agents.main:app --reload --port 8002 --app-dir src` | http://localhost:8002/health |
 | Whole stack in Docker | `pnpm stack:up` | same ports |
+| Whole stack + fixture sites | `docker compose --env-file .env -f infra/docker-compose.yml --profile app --profile fixtures up -d --build` | see [phase-2-demo.md](phase-2-demo.md) |
 | Stop Docker stack | `pnpm stack:down` | |
 | Mail catcher | (with `db:up`) | http://localhost:8025 |
 
@@ -59,7 +62,7 @@ Passwords come from `SEED_ADMIN_PASSWORD` / `SEED_DEMO_PASSWORD` in `.env`.
 | Unit (TS) | `pnpm test` | nothing |
 | API e2e | `pnpm --filter @leadpilot/api test:e2e` | `db:up`, then once `pnpm --filter @leadpilot/api test:e2e:prepare` (migrates and seeds the separate `leadpilot_test` database). **Resets 2FA on the seeded accounts** and creates test users. |
 | Web e2e | `pnpm --filter @leadpilot/api demo:reset`, then `pnpm --filter @leadpilot/web test:e2e` | Running stack; once `pnpm --filter @leadpilot/web exec playwright install chromium`. Set `AUTH_RATE_LIMIT_PER_MINUTE=60` in `.env` before `pnpm stack:up`: the suite signs in more than 5 times a minute. |
-| Python | `uv run pytest` in each service | nothing |
+| Python | `uv run pytest` in each service | nothing (the extractor tests run a real Scrapy crawl against a local fixture server) |
 | Lint / types | `pnpm lint`, `pnpm typecheck`, `uv run ruff check .`, `uv run mypy src tests` | |
 
 ## Common tasks
@@ -76,6 +79,26 @@ Passwords come from `SEED_ADMIN_PASSWORD` / `SEED_DEMO_PASSWORD` in `.env`.
 
 **Rotate dev keys**: changing `DATA_ENCRYPTION_KEY` makes existing encrypted rows unreadable, and changing `BLIND_INDEX_KEY` breaks email lookup. In dev, drop the database (`pnpm stack:down; docker volume rm leadpilot_pgdata`) and re-seed. Production rotation (`v2` keys) is a P6 procedure.
 
+**Extraction settings** (`.env`):
+
+| Variable | Meaning |
+|---|---|
+| `PLACES_MODE` | `fixture` (recorded results, default) or `live` (needs `GOOGLE_PLACES_API_KEY`) |
+| `LLM_PROVIDER` | `mock` (classifier always answers "Other", 0.3) or `anthropic` (needs `ANTHROPIC_API_KEY`; model `LLM_MODEL`, default `claude-opus-5-5`) |
+| `CRAWL_DELAY_SECONDS` | Delay between requests to the same site. Keep 5 or more for real sites. |
+| `CRAWLER_CONTACT_URL` | Shown in the bot's User-Agent: a page explaining who runs it and how to opt out |
+| `EMAIL_MX_CHECK` | Drop emails whose domain has no MX record. Turn off for fixtures. |
+| `INTERNAL_SERVICE_TOKEN` | Shared by api, extractor and agents. At least 32 characters. |
+| `SCHEDULER_ENABLED` | Runs scheduled sources, re-dispatches stuck jobs and the daily retention sweep. Off in API tests. |
+
+**A source is blocked**: it hit a CAPTCHA or refused the crawler. Check the reason on the source card. Don't try to get around it: switch to a licensed data provider for that source, or remove it. **Unblock** returns it to *paused*.
+
+**A job is stuck in queued**: the extractor or worker is down, or Redis is unreachable. The API re-sends queued jobs every minute after 2 minutes. Check `docker compose logs extractor extractor-worker`. Cancel the job from Sources & jobs if needed; the worker stops at its next progress report.
+
+**A lead keeps coming back after deletion**: it's re-discovered by a scheduled source. Erase it through **Data requests** instead, which adds it to the suppression list (P3 senders honour it), or pause the source.
+
+**Adding an industry**: Industries → New industry. Keywords are whole words or phrases, matched case-insensitively; a match in the company name counts 3×, title/description 2×, body text 1×.
+
 ## Troubleshooting
 
 | Symptom | Fix |
@@ -88,4 +111,6 @@ Passwords come from `SEED_ADMIN_PASSWORD` / `SEED_DEMO_PASSWORD` in `.env`.
 | `db push` warning in the migrate container | No migration found; check `apps/api/prisma/migrations` is present. |
 | "Too many attempts. Wait a minute and try again." on sign-in | Per-IP limit on credential endpoints (`AUTH_RATE_LIMIT_PER_MINUTE`, default 5). Wait a minute; for automated test runs raise it in `.env` and restart the API. |
 | `wsl --status` says virtualization is not enabled | Turn on Intel VT-x / AMD SVM in the BIOS/UEFI, then restart. |
+| Extraction job fails with `Places API rejected the key` | `GOOGLE_PLACES_API_KEY` is wrong or the Places API (New) isn't enabled for the project. |
+| Every lead goes to the review queue | `LLM_PROVIDER=mock`, or industry keywords don't match the sites. Set `LLM_PROVIDER=anthropic` with a key, or add keywords. |
 | `pnpm build` fails with `EPERM … symlink` | Only the Docker build uses Next.js standalone output (`NEXT_OUTPUT=standalone`); don't set it on Windows. |

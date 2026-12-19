@@ -57,10 +57,6 @@ export class GroupsService {
     return this.get(id);
   }
 
-  async industries() {
-    return this.prisma.industry.findMany({ where: { active: true }, orderBy: { name: 'asc' }, select: { id: true, name: true, slug: true } });
-  }
-
   private async assertNameFree(name: string, exceptId?: string) {
     const existing = await this.prisma.group.findUnique({ where: { name } });
     if (existing && existing.id !== exceptId) throw new ConflictException({ code: 'GROUP_EXISTS', message: 'A group with this name exists' });

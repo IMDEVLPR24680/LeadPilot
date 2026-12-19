@@ -49,6 +49,8 @@ model User {
   ownedCampaigns  Campaign[]        @relation("CampaignOwner")
   assignedLeads   CrmLead[]         @relation("LeadAssignee")
   conversations   Conversation[]    @relation("ConversationUser")
+  notifications   Notification[]
+  extractionJobs  ExtractionJob[]   @relation("JobCreator")
 
   @@index([roleId])
   @@map("users")
@@ -211,17 +213,25 @@ model Industry {
 }
 
 model Source {
-  id        String       @id @default(uuid()) @db.Uuid
-  name      String
-  type      SourceType
-  baseUrl   String?      @map("base_url")
-  robotsOk  Boolean?     @map("robots_ok")
-  status    SourceStatus @default(active)
+  id            String        @id @default(uuid()) @db.Uuid
+  name          String
+  type          SourceType
+  connector     ConnectorKind @default(manual)
+  baseUrl       String?       @map("base_url")
+  robotsOk      Boolean?      @map("robots_ok")
+  status        SourceStatus  @default(active)
   /// { rps, burst, perDomain }
-  rateLimit Json?        @map("rate_limit")
-  lastRunAt DateTime?    @map("last_run_at")
-  createdAt DateTime     @default(now()) @map("created_at")
-  updatedAt DateTime     @updatedAt @map("updated_at")
+  rateLimit     Json?         @map("rate_limit")
+  /// Connector settings (directory crawler selectors, etc.)
+  config        Json          @default("{}")
+  /// 5-field cron in UTC; null = manual runs only
+  schedule      String?
+  defaultQuery  Json?         @map("default_query")
+  blockedReason String?       @map("blocked_reason")
+  blockedAt     DateTime?     @map("blocked_at")
+  lastRunAt     DateTime?     @map("last_run_at")
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
 
   jobs      ExtractionJob[]
   companies Company[]
@@ -232,6 +242,15 @@ model Source {
 enum SourceType {
   provider_api
   crawler
+  /// rows from a CSV the admin uploaded
+  import
+}
+
+enum ConnectorKind {
+  places_discovery
+  directory_crawler
+  provider_api
+  manual
 }
 
 enum SourceStatus {
@@ -241,19 +260,21 @@ enum SourceStatus {
 }
 
 model ExtractionJob {
-  id         String    @id @default(uuid()) @db.Uuid
-  sourceId   String    @map("source_id") @db.Uuid
-  query      Json
-  status     JobStatus @default(queued)
+  id          String    @id @default(uuid()) @db.Uuid
+  sourceId    String    @map("source_id") @db.Uuid
+  query       Json
+  status      JobStatus @default(queued)
   /// Resume point for interrupted jobs
-  cursor     Json?
-  statsJson  Json?     @map("stats_json")
-  startedAt  DateTime? @map("started_at")
-  finishedAt DateTime? @map("finished_at")
-  error      String?
-  createdAt  DateTime  @default(now()) @map("created_at")
+  cursor      Json?
+  statsJson   Json?     @map("stats_json")
+  startedAt   DateTime? @map("started_at")
+  finishedAt  DateTime? @map("finished_at")
+  error       String?
+  createdById String?   @map("created_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at")
 
-  source Source @relation(fields: [sourceId], references: [id])
+  source    Source @relation(fields: [sourceId], references: [id])
+  createdBy User?  @relation("JobCreator", fields: [createdById], references: [id])
 
   @@index([sourceId, status])
   @@map("extraction_jobs")
@@ -268,32 +289,42 @@ enum JobStatus {
 }
 
 model Company {
-  id                 String        @id @default(uuid()) @db.Uuid
+  id                 String          @id @default(uuid()) @db.Uuid
   name               String
-  normalizedName     String        @map("normalized_name")
+  normalizedName     String          @map("normalized_name")
   website            String?
   domain             String?
   /// @encrypted
-  phoneE164          String?       @map("phone_e164")
-  phoneHash          String?       @map("phone_hash")
+  phoneE164          String?         @map("phone_e164")
+  phoneHash          String?         @map("phone_hash")
   /// @encrypted
   email              String?
-  emailHash          String?       @map("email_hash")
+  emailHash          String?         @map("email_hash")
   city               String?
   /// ISO 3166-1 alpha-2
-  country            String?       @db.Char(2)
-  industryId         String?       @map("industry_id") @db.Uuid
-  industryConfidence Float?        @map("industry_confidence")
-  sourceId           String?       @map("source_id") @db.Uuid
-  sourceUrl          String?       @map("source_url")
-  sourceType         SourceType?   @map("source_type")
-  collectedAt        DateTime      @default(now()) @map("collected_at")
-  lawfulBasis        LawfulBasis   @default(legitimate_interest) @map("lawful_basis")
-  dedupeHash         String        @unique @map("dedupe_hash")
-  status             CompanyStatus @default(new)
-  retentionUntil     DateTime?     @map("retention_until")
-  createdAt          DateTime      @default(now()) @map("created_at")
-  updatedAt          DateTime      @updatedAt @map("updated_at")
+  country            String?         @db.Char(2)
+  industryId         String?         @map("industry_id") @db.Uuid
+  industryConfidence Float?          @map("industry_confidence")
+  categoryMethod     CategoryMethod? @map("category_method")
+  categoryReason     String?         @map("category_reason")
+  reviewReason       String?         @map("review_reason")
+  /// Google place ID: the only Places field the terms allow us to store
+  placeId            String?         @unique @map("place_id")
+  /// Hash of the crawled pages; unchanged content skips the update
+  contentHash        String?         @map("content_hash")
+  lastSeenAt         DateTime?       @map("last_seen_at")
+  /// Fields an admin changed by hand; crawls never overwrite them
+  editedFields       String[]        @default([]) @map("edited_fields")
+  sourceId           String?         @map("source_id") @db.Uuid
+  sourceUrl          String?         @map("source_url")
+  sourceType         SourceType?     @map("source_type")
+  collectedAt        DateTime        @default(now()) @map("collected_at")
+  lawfulBasis        LawfulBasis     @default(legitimate_interest) @map("lawful_basis")
+  dedupeHash         String          @unique @map("dedupe_hash")
+  status             CompanyStatus   @default(new)
+  retentionUntil     DateTime?       @map("retention_until")
+  createdAt          DateTime        @default(now()) @map("created_at")
+  updatedAt          DateTime        @updatedAt @map("updated_at")
 
   industry Industry? @relation(fields: [industryId], references: [id])
   source   Source?   @relation(fields: [sourceId], references: [id])
@@ -305,7 +336,17 @@ model Company {
   @@index([city, country])
   @@index([emailHash])
   @@index([phoneHash])
+  @@index([status, collectedAt])
+  @@index([sourceId])
+  @@index([retentionUntil])
   @@map("companies")
+}
+
+enum CategoryMethod {
+  rule
+  llm
+  manual
+  import
 }
 
 enum LawfulBasis {
@@ -620,4 +661,22 @@ enum ActorType {
   system
   agent
   webhook
+}
+
+/// In-app alerts for the dashboard bell. One row per recipient.
+model Notification {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  /// source_blocked | job_failed | captcha | review_queue
+  type      String
+  title     String
+  body      String?
+  link      String?
+  readAt    DateTime? @map("read_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+  @@map("notifications")
 }

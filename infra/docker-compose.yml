@@ -22,6 +22,24 @@ x-env: &app-env
   SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
   SEED_DEMO_PASSWORD: ${SEED_DEMO_PASSWORD:-}
   AUTH_RATE_LIMIT_PER_MINUTE: ${AUTH_RATE_LIMIT_PER_MINUTE:-5}
+  INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env}
+  EXTRACTOR_URL: http://extractor:8001
+  SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-true}
+
+x-extractor-env: &extractor-env
+  DRY_RUN: ${DRY_RUN:-true}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  REDIS_URL: redis://redis:6379
+  API_INTERNAL_URL: http://api:4000
+  AGENTS_URL: http://agents:8002
+  INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env}
+  GOOGLE_PLACES_API_KEY: ${GOOGLE_PLACES_API_KEY:-}
+  PLACES_MODE: ${PLACES_MODE:-fixture}
+  CRAWLER_CONTACT_URL: ${CRAWLER_CONTACT_URL:-https://leadpilot.example/bot}
+  # Fixture sites are on reserved .test domains with no mail servers.
+  EMAIL_MX_CHECK: ${EMAIL_MX_CHECK:-true}
+  CRAWL_DELAY_SECONDS: ${CRAWL_DELAY_SECONDS:-5}
+  FIXTURE_SITES_PORT: ${FIXTURE_SITES_PORT:-8080}
 
 services:
   postgres:
@@ -96,9 +114,43 @@ services:
   extractor:
     build: { context: ../services/extractor }
     profiles: [app]
-    environment:
-      DRY_RUN: ${DRY_RUN:-true}
+    environment: *extractor-env
     ports: ["127.0.0.1:8001:8001"]
+    depends_on:
+      redis: { condition: service_healthy }
+
+  # Runs extraction jobs (Celery). Each job runs in its own process.
+  extractor-worker:
+    build: { context: ../services/extractor }
+    profiles: [app]
+    command: ["/app/.venv/bin/celery", "-A", "extractor.worker", "worker", "--loglevel=INFO", "--concurrency=2", "-Q", "extraction"]
+    environment: *extractor-env
+    healthcheck: { disable: true }
+    depends_on:
+      redis: { condition: service_healthy }
+
+  # Fixture company websites on *.test names, for demos and CI without the internet:
+  #   PLACES_MODE=fixture EMAIL_MX_CHECK=false CRAWL_DELAY_SECONDS=0.5 docker compose ... --profile app --profile fixtures up
+  fixture-sites:
+    build: { context: ../services/extractor }
+    profiles: [fixtures]
+    command: ["/app/.venv/bin/python", "-m", "extractor.fixtures.server", "--port", "8080"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8080/robots.txt', headers={'Host': 'alpha-textiles.test'}))"]
+      interval: 10s
+    networks:
+      default:
+        aliases:
+          - alpha-textiles.test
+          - www.alpha-textiles.test
+          - indus-weaving.test
+          - www.indus-weaving.test
+          - crescent-yarn.test
+          - sindh-medical.test
+          - harbour-trading.test
+          - no-robots.test
+          - captcha-wall.test
+          - directory.test
 
   agents:
     build: { context: ../services/agents }
@@ -107,6 +159,8 @@ services:
       DRY_RUN: ${DRY_RUN:-true}
       LLM_PROVIDER: ${LLM_PROVIDER:-mock}
       LLM_MODEL: ${LLM_MODEL:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env}
     ports: ["127.0.0.1:8002:8002"]
 
 volumes:

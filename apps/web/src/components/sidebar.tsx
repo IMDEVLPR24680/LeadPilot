@@ -6,6 +6,7 @@ import { LogOut, Plane } from 'lucide-react';
 import { NAV } from '@/lib/nav';
 import { useSession } from '@/lib/session';
 import { cn } from '@/lib/utils';
+import { NotificationBell } from '@/components/notification-bell';
 
 export function Sidebar() {
   const pathname = usePathname();
@@ -22,6 +23,7 @@ export function Sidebar() {
           <Plane className="size-4" />
         </span>
         <span className="font-semibold tracking-tight">LeadPilot</span>
+        <NotificationBell className="ml-auto" />
       </div>
       <nav aria-label="Main navigation" className="flex-1 overflow-y-auto px-3 py-2">
         {NAV.map((section) => {

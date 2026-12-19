@@ -1,6 +1,6 @@
 # LeadPilot architecture
 
-Status: Phase 1 (Foundation). Boxes marked *P2+* exist as stubs or placeholders.
+Status: Phase 2 (Extraction + lead database). Boxes marked *P3+* exist as stubs or placeholders.
 
 ## System overview
 
@@ -17,9 +17,9 @@ flowchart LR
   subgraph App["Application (ECS in prod, docker compose locally)"]
     WEB[web<br/>Next.js server<br/>proxies /api/v1]
     API[api<br/>NestJS + Prisma<br/>auth · RBAC · audit]
-    EXT[extractor<br/>FastAPI · P2]
+    EXT[extractor<br/>FastAPI + Celery worker<br/>Scrapy crawler]
     AG[agents<br/>FastAPI · CRO agent · P4]
-    WK[workers<br/>BullMQ / Celery · P3+]
+    WK[send workers<br/>BullMQ · P3+]
   end
 
   subgraph Data
@@ -39,7 +39,9 @@ flowchart LR
   API --> PG
   API --> RD
   API --> EXT
-  API --> AG
+  EXT -- /internal --> API
+  EXT -- /classify --> AG
+  EXT --> RD
   WK --> RD
   EXT --> SRC
   WK --> MAIL
@@ -60,6 +62,35 @@ flowchart LR
   C -->|score ≥ 70 + explicit interest| H[CRM handover] --> ST[Staff]
   C -->|unsure, pricing, complaint| ESC[Human escalation]
 ```
+
+## Extraction (Phase 2)
+
+```mermaid
+sequenceDiagram
+  participant UI as Console
+  participant A as api
+  participant X as extractor (FastAPI)
+  participant Q as Redis / Celery
+  participant W as worker (Scrapy subprocess)
+  participant G as Google Places
+  participant S as Company websites
+  participant AG as agents (/classify)
+  UI->>A: POST /extraction-jobs (or the scheduler, by cron)
+  A->>X: POST /jobs/{id}/run (service token)
+  X->>Q: enqueue
+  Q->>W: run job
+  W->>A: GET /internal/jobs/{id}, industries, known places
+  W->>G: Text Search (fields: place id + website only)
+  W->>S: robots.txt, home page, ≤4 contact pages (polite, 1 req/domain)
+  W->>W: extract, normalise, keyword categorisation
+  W->>AG: classify when confidence < 0.7
+  W->>A: POST /internal/ingest (batches of 10)
+  A->>A: dedupe hash, merge, audit, review queue
+  W->>A: PATCH /internal/jobs/{id} (stats, cursor)
+  Note over W,A: CAPTCHA on a directory → POST /internal/sources/{id}/blocked → notify admins
+```
+
+Dedupe key: SHA-256 of the registrable domain, or of normalised name + E.164 phone + city when there is no website. A merge keeps the newest non-empty value for each field, except fields an admin edited by hand.
 
 ## Request path (Phase 1)
 
@@ -89,8 +120,8 @@ sequenceDiagram
 |---|---|
 | `apps/web` | Next.js admin console. Talks only to its own origin; `/api/v1/*` is proxied to the API so auth cookies stay first-party. |
 | `apps/api` | NestJS API. Prisma schema and seed in `prisma/`. |
-| `services/extractor` | Python extraction service (health + connector interface in P1). |
-| `services/agents` | Python agents service (health + LLM provider interface in P1). |
+| `services/extractor` | Python extraction: FastAPI trigger endpoint, Celery worker, Places discovery and directory connectors, Scrapy crawler, extraction and keyword categorisation, fixture sites for offline runs. |
+| `services/agents` | Python agents service: `/classify` (Appendix B prompt, Anthropic or mock). The CRO agent arrives in P4. |
 | `packages/shared` | Permission catalogue, role definitions, zod schemas and DTO types shared by web and api. |
 | `infra` | docker compose, Dockerfiles, migrate script. Terraform/CDK in P6. |
 | `docs` | This folder. |
@@ -105,3 +136,6 @@ sequenceDiagram
 | Same-origin proxy instead of CORS for the console | HttpOnly `SameSite=Strict` cookies, no third-party cookie issues, simple CSP. |
 | Audit at the data layer (Prisma extension) | Every write is captured without each service remembering to log it. |
 | Own TOTP implementation (RFC 6238) | Gives the matched time step for replay protection; tested against the RFC vectors. |
+| Places for discovery only, websites for data (P2) | Google's terms allow storing only the place ID. What a company publishes on its own website is a clearer lawful basis for B2B outreach. |
+| Extractor writes through the API, not the database | One place for dedupe, encryption, audit and validation. The extractor holds no database credentials. |
+| One subprocess per job | Twisted's reactor can't restart in a process; a subprocess also isolates crashes and memory. |

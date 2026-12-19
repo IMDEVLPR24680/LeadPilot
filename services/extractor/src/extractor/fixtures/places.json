@@ -1,0 +1,15 @@
+{
+  "_comment": "Recorded Places Text Search (New) results for 'textile companies in Karachi'. Field mask: places.id, places.websiteUri. {port} is replaced in tests.",
+  "places": [
+    { "id": "ChIJfixture-alpha-textiles", "websiteUri": "http://alpha-textiles.test{port}/" },
+    { "id": "ChIJfixture-indus-weaving", "websiteUri": "http://www.indus-weaving.test{port}/" },
+    { "id": "ChIJfixture-crescent-yarn", "websiteUri": "http://crescent-yarn.test{port}/" },
+    { "id": "ChIJfixture-sindh-medical", "websiteUri": "http://sindh-medical.test{port}/" },
+    { "id": "ChIJfixture-harbour-trading", "websiteUri": "http://harbour-trading.test{port}/" },
+    { "id": "ChIJfixture-alpha-duplicate", "websiteUri": "http://www.alpha-textiles.test{port}/about" },
+    { "id": "ChIJfixture-no-robots", "websiteUri": "http://no-robots.test{port}/" },
+    { "id": "ChIJfixture-captcha", "websiteUri": "http://captcha-wall.test{port}/" },
+    { "id": "ChIJfixture-facebook-only", "websiteUri": "https://www.facebook.com/somekarachishop" },
+    { "id": "ChIJfixture-no-website" }
+  ]
+}

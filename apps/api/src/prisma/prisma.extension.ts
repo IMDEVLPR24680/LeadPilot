@@ -27,7 +27,8 @@ const WRITE_OPS = new Set(['create', 'createMany', 'createManyAndReturn', 'updat
 const SINGLE_ROW_WITH_BEFORE = new Set(['update', 'upsert', 'delete']);
 
 /** Models whose writes are not audited by the generic layer. */
-const UNAUDITED_MODELS = new Set(['AuditLog']);
+// Notifications are UI state (read/unread); the events behind them are audited where they happen.
+const UNAUDITED_MODELS = new Set(['AuditLog', 'Notification']);
 
 const logger = new Logger('PrismaAudit');
 
