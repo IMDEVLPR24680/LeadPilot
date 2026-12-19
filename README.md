@@ -1,0 +1,46 @@
+# LeadPilot
+
+AI automation platform for B2B lead generation and customer engagement: compliant lead extraction, a categorised lead database, email and WhatsApp outreach, an AI Customer Relations Officer that qualifies leads, and CRM handover to staff.
+
+The full brief is in [CLAUDE.md](CLAUDE.md). Build progress:
+
+| Phase | Scope | Status |
+|---|---|---|
+| P1 Foundation | Monorepo, docker compose, Prisma schema, auth + 2FA, RBAC, admin shell, audit, CI | **Built, not yet run** (see below) |
+| P2 Extraction + DB | Connectors, normalisation, dedupe, categorisation, lead table | Next |
+| P3 Email + WhatsApp | Provider adapters, templates, campaigns, tracking, suppression | |
+| P4 CRO + CRM | Agent, scoring, inbox, handover | |
+| P5 Automation + Analytics | Rule engine, dashboards | |
+| P6 Hardening + Launch | Load test, backups, WAF, deploy | |
+
+## Quick start
+
+See [docs/runbook.md](docs/runbook.md). Short version, once Node 22, pnpm, Docker and Git are installed:
+
+```powershell
+Copy-Item .env.example .env
+pnpm install
+pnpm stack:up
+```
+
+Then open http://localhost:3000 and sign in as `admin@leadpilot.local` with `SEED_ADMIN_PASSWORD` from `.env`.
+
+## Layout
+
+```
+apps/web            Next.js 15 admin console
+apps/api            NestJS API (auth, RBAC, audit; leads, campaigns, CRM from P2+)
+services/extractor  Python extraction + categorisation
+services/agents     Python CRO agent
+packages/shared     Shared permissions, roles, zod schemas, types
+infra               docker compose, Dockerfiles
+docs                Architecture, security, runbook, demo scripts
+```
+
+## Docs
+
+- [Architecture](docs/architecture.md)
+- [Security](docs/security.md)
+- [Runbook](docs/runbook.md)
+- [Phase 1 plan](docs/phase-1-plan.md) · [Phase 1 demo](docs/phase-1-demo.md)
+- OpenAPI: http://localhost:4000/docs while the API runs in dev, or `pnpm --filter @leadpilot/api openapi:export` → `docs/openapi.json`

@@ -1,0 +1,65 @@
+import { Module } from '@nestjs/common';
+import { APP_FILTER, APP_GUARD } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { LoggerModule } from 'nestjs-pino';
+import { getEnv } from './config/env';
+import { RequestContext } from './common/context/request-context';
+import { ProblemFilter } from './common/filters/problem.filter';
+import { PrismaModule } from './prisma/prisma.module';
+import { RedisModule } from './redis/redis.module';
+import { AuditModule } from './audit/audit.module';
+import { AuthModule } from './auth/auth.module';
+import { UsersModule } from './users/users.module';
+import { RolesModule } from './roles/roles.module';
+import { GroupsModule } from './groups/groups.module';
+import { SecurityModule } from './security/security.module';
+import { HealthController } from './health/health.controller';
+import { AuthGuard } from './rbac/auth.guard';
+import { PermissionsGuard } from './rbac/permissions.guard';
+
+const env = getEnv();
+
+@Module({
+  imports: [
+    LoggerModule.forRoot({
+      pinoHttp: {
+        level: env.LOG_LEVEL,
+        // Structured JSON by default; LOG_PRETTY=true for human-readable local logs.
+        transport: env.LOG_PRETTY ? { target: 'pino-pretty', options: { singleLine: true } } : undefined,
+        customProps: () => {
+          const ctx = RequestContext.get();
+          return { requestId: ctx?.requestId, actorId: ctx?.actor?.id };
+        },
+        redact: {
+          paths: ['req.headers.authorization', 'req.headers.cookie', 'res.headers["set-cookie"]', 'req.body.password'],
+          censor: '[redacted]',
+        },
+        autoLogging: { ignore: (req) => req.url?.startsWith('/api/v1/health') ?? false },
+      },
+    }),
+    // Default: 300 requests / minute / IP. Auth endpoints tighten this.
+    // In-memory store: fine for one API instance; move to Redis storage before scaling out (P6).
+    ThrottlerModule.forRoot({
+      throttlers: [{ ttl: 60_000, limit: 300 }],
+      // e2e suites sign in many times from one IP; account lockout is still tested.
+      skipIf: () => env.NODE_ENV === 'test',
+    }),
+    PrismaModule,
+    RedisModule,
+    AuditModule,
+    AuthModule,
+    UsersModule,
+    RolesModule,
+    GroupsModule,
+    SecurityModule,
+  ],
+  controllers: [HealthController],
+  providers: [
+    { provide: APP_FILTER, useClass: ProblemFilter },
+    // Order matters: rate limit → authenticate → authorise.
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
+    { provide: APP_GUARD, useClass: AuthGuard },
+    { provide: APP_GUARD, useClass: PermissionsGuard },
+  ],
+})
+export class AppModule {}

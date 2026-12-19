@@ -1,0 +1,73 @@
+# LeadPilot security architecture
+
+What is in place after Phase 1, and what later phases add. Checklist items from the brief (§7) are tracked at the end.
+
+## Authentication
+
+- **Passwords**: argon2id (19 MiB, 2 iterations, OWASP baseline). Policy is admin-editable: minimum length (default 12), three of four character classes, no email/name, no common words, no reuse of the last N (default 5).
+- **Lockout**: N failed attempts (default 5) lock the account for M minutes (default 15). Unknown accounts get the same response and timing (dummy hash verify).
+- **Rate limit**: 300 requests/min/IP globally; 5/min/IP on login, 2FA and password endpoints.
+- **2FA**: TOTP (RFC 6238, SHA-1, 30 s, 6 digits), ±1 step drift, **replay-protected** (a code's time step can only be used once). 10 single-use recovery codes, argon2-hashed. 2FA is required per role (default Super Admin and Admin; Super Admin can never be exempted). Users in such a role who haven't enrolled are forced through enrolment before they get a session.
+- **Tokens**:
+  - Access: JWT (HS256), 15 min, carries user, session, role.
+  - Refresh: 256-bit random opaque token, stored as SHA-256, 7-day sliding / 30-day absolute.
+  - **Rotation with reuse detection**: each refresh issues a new token in the same family; presenting a rotated token revokes the whole family and writes `token_reuse_detected` to the audit log.
+  - Revoked sessions go on a Redis deny-list for the access-token lifetime, so logout and admin revocation take effect immediately.
+  - Challenge tokens (between password and 2FA) use a separate secret, live 5 min, and are not accepted as access tokens.
+- **Cookies**: `lp_at` (access, HttpOnly), `lp_rt` (refresh, HttpOnly, path `/api/v1/auth` only), `lp_csrf` (readable). All `Secure; SameSite=Strict`.
+- **CSRF**: double-submit. Every state-changing request authenticated by cookie must send `X-CSRF-Token` equal to `lp_csrf`. Bearer-token clients are exempt (no ambient credentials).
+- **Temporary passwords**: admins set them; the access token then carries a "must change password" flag and the API refuses everything except `/auth/me`, `/auth/logout` and `/auth/password/change` until it is changed.
+- **Password change / role change / disable / delete / admin reset**: all sessions of that user are revoked.
+
+## Authorisation (RBAC)
+
+- Permission keys `resource:action` (catalogue in `packages/shared/src/permissions.ts`).
+- Global guards, in order: throttle → authenticate → `@RequirePermissions(...)`. Routes are authenticated by default; only `@Public()` routes skip it.
+- Role → permissions are cached in Redis (10 min) and busted on every change, so matrix edits apply immediately.
+- The UI hides nav items and blocks pages with the same keys, but **the API is the enforcement point**.
+- Guard rails: only a Super Admin can grant or change a Super Admin; the last active Super Admin can't be disabled, demoted or deleted; nobody can remove `roles:manage` from their own role, change their own role, or disable/delete themselves; system roles can't be deleted; Super Admin always holds every permission.
+- Data scope per role (`all`, `group`, `assigned_only`) is stored now and enforced on lead and conversation queries from Phase 2 (Sales Staff = assigned only).
+
+## Data protection
+
+- **Encryption at rest (app layer)**: AES-256-GCM with a random 96-bit IV per value, format `enc:v1:iv:tag:data`. Encrypted columns: user email, TOTP secret, company email/phone, contact name/email/phone, message body. The Prisma extension encrypts on write and decrypts every result.
+- **Blind indexes**: HMAC-SHA256 (separate key) of normalised email/phone for lookups, dedupe and the suppression list.
+- **Limitation**: nested writes (e.g. `company.create({ data: { contacts: { create: … } } })`) are **not** encrypted by the extension. Write models with encrypted fields directly. The seed follows this rule.
+- **Key management**: `DATA_ENCRYPTION_KEY` and `BLIND_INDEX_KEY` come from `.env` locally and AWS Secrets Manager in production (P6). The `v1` prefix leaves room for key rotation.
+- Postgres storage encryption (RDS/KMS) and TLS everywhere are added in P6.
+
+## Audit
+
+- Every write through the application Prisma client creates an `audit_logs` row: actor (from the request context), action, entity, entity id, before/after snapshots for single-row updates and deletes, IP and request id.
+- Secrets, password/refresh hashes, blind indexes and encrypted fields are stored as `[redacted]`.
+- Explicit events: `login`, `login_failed`, `account_locked`, `login_blocked_*`, `mfa_failed`, `2fa_enabled`, `2fa_disabled`, `recovery_code_used`, `recovery_codes_regenerated`, `password_changed`, `password_reset_by_admin`, `2fa_reset_by_admin`, `permissions_set`, `session_revoked`, `logout`, `logout_all`, `token_reuse_detected`.
+- `audit_logs` is append-only: a database trigger rejects UPDATE, DELETE and TRUNCATE (`apps/api/prisma/sql/001_audit_append_only.sql`).
+- The audit row is written right after the write, outside the caller's transaction. A write that is later rolled back still leaves its audit row, which records the attempt.
+
+## HTTP hardening
+
+- API: helmet defaults, `x-powered-by` off, CORS allow-list (`CORS_ORIGINS`) for direct callers, request ids, problem-style errors without internals, structured JSON logs with auth headers/cookies redacted.
+- Web: CSP (`default-src 'self'`, no framing), `X-Frame-Options: DENY`, `nosniff`, strict referrer policy, restrictive permissions policy. `unsafe-inline` scripts are allowed for Next.js hydration; nonce-based CSP is a P6 task.
+
+## Production notes
+
+- Don't expose the API port publicly: put it behind the web proxy or the load balancer, and set `TRUST_PROXY` to the number of proxies so `req.ip` (lockout, audit, rate limits) is the real client.
+- The throttler uses in-memory storage; switch to Redis storage before running more than one API instance (P6).
+- `NODE_ENV=production` refuses `COOKIE_SECURE=false`, turns off Swagger, and the seed refuses to run.
+
+## Brief §7 checklist
+
+| Item | Status |
+|---|---|
+| HTTPS + managed SSL | P6 (CloudFront/ACM). Cookies are already `Secure`. |
+| 2FA (TOTP) | Done |
+| RBAC at API (guards) and UI | Done |
+| AES-256 at rest for PII columns | Done (app layer); RDS encryption P6 |
+| Audit logs for every write | Done |
+| Daily DB backups + tested restore | P6 |
+| WAF / DDoS (CloudFront + AWS WAF) | P6 |
+| Rate limiting | Done (single instance); Redis-backed P6 |
+| Input validation (zod) | Done |
+| CORS allow-list | Done |
+| Dependency scanning in CI | Done (pnpm audit, pip-audit, gitleaks, Trivy) |
+| Verified webhook signatures | P3 (no webhooks yet) |

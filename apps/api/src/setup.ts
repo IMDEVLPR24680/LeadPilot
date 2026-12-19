@@ -1,0 +1,45 @@
+import type { INestApplication } from '@nestjs/common';
+import { DocumentBuilder, OpenAPIObject, SwaggerModule } from '@nestjs/swagger';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import cookieParser from 'cookie-parser';
+import helmet from 'helmet';
+import { API_PREFIX, COOKIES } from '@leadpilot/shared';
+import { getEnv } from './config/env';
+import { RequestContextMiddleware } from './common/context/request-context.middleware';
+
+// BigInt (audit log ids) is not JSON-serialisable by default.
+(BigInt.prototype as unknown as { toJSON: () => string }).toJSON = function (this: bigint) {
+  return this.toString();
+};
+
+/** Shared by main.ts, the e2e tests and the OpenAPI export so they all behave the same. */
+export function configureApp(app: NestExpressApplication): void {
+  const env = getEnv();
+  app.set('trust proxy', env.TRUST_PROXY);
+  app.disable('x-powered-by');
+  // First middleware: everything after it (logging, guards, Prisma audit) sees the request context.
+  const requestContext = new RequestContextMiddleware();
+  app.use(requestContext.use.bind(requestContext));
+  app.setGlobalPrefix(API_PREFIX.replace(/^\//, ''));
+  app.use(helmet());
+  app.use(cookieParser());
+  app.enableCors({
+    origin: (origin, cb) => cb(null, !origin || env.CORS_ORIGINS.includes(origin)),
+    credentials: true,
+    allowedHeaders: ['content-type', 'authorization', 'x-csrf-token', 'x-request-id'],
+    exposedHeaders: ['x-request-id'],
+    maxAge: 600,
+  });
+  app.enableShutdownHooks();
+}
+
+export function buildOpenApi(app: INestApplication): OpenAPIObject {
+  const config = new DocumentBuilder()
+    .setTitle('LeadPilot API')
+    .setDescription('Auth, RBAC, users, roles, groups, security and audit (Phase 1).')
+    .setVersion('0.1.0')
+    .addBearerAuth()
+    .addCookieAuth(COOKIES.access)
+    .build();
+  return SwaggerModule.createDocument(app, config);
+}

@@ -1,0 +1,210 @@
+/**
+ * Idempotent seed: permissions, system roles, industries, staff groups,
+ * security settings, dev users (one per role) and fake companies.
+ *
+ * Re-running is safe. It adds what is missing and keeps admin edits, except
+ * that Super Admin is always re-synced to hold every permission.
+ * Refuses to run when NODE_ENV=production.
+ */
+import { PrismaClient } from '@prisma/client';
+import * as argon2 from 'argon2';
+import { createHash } from 'node:crypto';
+import {
+  ALL_PERMISSIONS,
+  DEFAULT_SECURITY_SETTINGS,
+  INDUSTRY_SEED,
+  PERMISSION_DESCRIPTIONS,
+  SYSTEM_ROLE_DEFINITIONS,
+} from '@leadpilot/shared';
+import { getEnv } from '../src/config/env';
+import { FieldCrypto } from '../src/common/crypto/field-crypto';
+import { createAppPrisma } from '../src/prisma/prisma.extension';
+
+const env = getEnv();
+if (env.NODE_ENV === 'production') {
+  console.error('Refusing to seed with NODE_ENV=production.');
+  process.exit(1);
+}
+
+const crypto = new FieldCrypto(env.DATA_ENCRYPTION_KEY, env.BLIND_INDEX_KEY);
+const base = new PrismaClient({ datasourceUrl: env.DATABASE_URL });
+const prisma = createAppPrisma(base, crypto);
+
+const ARGON = { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 } as const;
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+
+async function seedPermissions() {
+  for (const key of ALL_PERMISSIONS) {
+    const [resource, action] = key.split(':') as [string, string];
+    await prisma.permission.upsert({
+      where: { key },
+      create: { key, resource, action, description: PERMISSION_DESCRIPTIONS[key] ?? null },
+      update: { description: PERMISSION_DESCRIPTIONS[key] ?? null },
+    });
+  }
+  return new Map((await prisma.permission.findMany()).map((p) => [p.key, p.id]));
+}
+
+async function seedRoles(permIds: Map<string, string>) {
+  const roles = new Map<string, string>();
+  for (const def of SYSTEM_ROLE_DEFINITIONS) {
+    const existing = await prisma.role.findUnique({ where: { slug: def.slug } });
+    const role =
+      existing ??
+      (await prisma.role.create({
+        data: { slug: def.slug, name: def.name, description: def.description, dataScope: def.dataScope, isSystem: true },
+      }));
+    roles.set(def.slug, role.id);
+
+    // New role: default grants. Super Admin: always every permission.
+    if (!existing || def.slug === 'super_admin') {
+      const have = new Set(
+        (await prisma.rolePermission.findMany({ where: { roleId: role.id }, select: { permissionId: true } })).map((r) => r.permissionId),
+      );
+      const missing = def.permissions.map((k) => permIds.get(k)!).filter((id) => id && !have.has(id));
+      if (missing.length) {
+        await prisma.rolePermission.createMany({ data: missing.map((permissionId) => ({ roleId: role.id, permissionId })) });
+      }
+    }
+  }
+  return roles;
+}
+
+async function seedIndustriesAndGroups() {
+  const industries = new Map<string, string>();
+  for (const ind of INDUSTRY_SEED) {
+    const row = await prisma.industry.upsert({
+      where: { slug: ind.slug },
+      create: { name: ind.name, slug: ind.slug, keywords: [...ind.keywords] },
+      update: {},
+    });
+    industries.set(ind.slug, row.id);
+    const groupName = `${ind.name} Sales`;
+    if (!(await prisma.group.findUnique({ where: { name: groupName } }))) {
+      await prisma.group.create({
+        data: { name: groupName, description: `Sales staff for ${ind.name} leads`, industryId: row.id },
+      });
+    }
+  }
+  return industries;
+}
+
+async function seedSecuritySettings() {
+  if (!(await prisma.securitySetting.findUnique({ where: { key: 'security' } }))) {
+    await prisma.securitySetting.create({ data: { key: 'security', value: DEFAULT_SECURITY_SETTINGS } });
+  }
+}
+
+async function seedUser(email: string, name: string, roleId: string, password: string, groupName?: string) {
+  const emailHash = crypto.blindIndex(email);
+  const existing = await prisma.user.findUnique({ where: { emailHash } });
+  if (existing) return existing;
+  const group = groupName ? await prisma.group.findUnique({ where: { name: groupName } }) : null;
+  return prisma.user.create({
+    data: {
+      email: email.toLowerCase(),
+      emailHash,
+      name,
+      roleId,
+      passwordHash: await argon2.hash(password, ARGON),
+      groups: group ? { create: [{ groupId: group.id }] } : undefined,
+    },
+  });
+}
+
+async function seedUsers(roles: Map<string, string>) {
+  // `||` so an empty variable (e.g. from docker compose) falls back too.
+  const demo = process.env.SEED_DEMO_PASSWORD || 'ChangeMe!Demo2026';
+  const adminEmail = process.env.SEED_ADMIN_EMAIL || 'admin@leadpilot.local';
+  const adminPassword = process.env.SEED_ADMIN_PASSWORD || 'ChangeMe!Admin2026';
+  await seedUser(adminEmail, 'Super Admin', roles.get('super_admin')!, adminPassword);
+  await seedUser('ops.admin@leadpilot.local', 'Ops Admin', roles.get('admin')!, demo);
+  await seedUser('campaigns@leadpilot.local', 'Campaign Manager', roles.get('campaign_manager')!, demo);
+  await seedUser('sales.textile@leadpilot.local', 'Textile Sales Rep', roles.get('sales_staff')!, demo, 'Textile Sales');
+  await seedUser('sales.it@leadpilot.local', 'IT Sales Rep', roles.get('sales_staff')!, demo, 'IT Sales');
+  await seedUser('viewer@leadpilot.local', 'Read-only Viewer', roles.get('viewer')!, demo);
+}
+
+/** Fake companies on the reserved `.example` TLD, so nothing here is a real business. */
+async function seedCompanies(industries: Map<string, string>) {
+  let source = await prisma.source.findFirst({ where: { name: 'Seed data (fake)' } });
+  source ??= await prisma.source.create({
+    data: { name: 'Seed data (fake)', type: 'provider_api', status: 'paused', robotsOk: true },
+  });
+
+  const cities: [string, string, string][] = [
+    ['Karachi', 'PK', '+9221'],
+    ['Lahore', 'PK', '+9242'],
+    ['Islamabad', 'PK', '+9251'],
+    ['Dubai', 'AE', '+9714'],
+  ];
+  const names: Record<string, string[]> = {
+    textile: ['Indus Loom Works', 'Crescent Yarn Co', 'Saffron Denim Mills', 'Ravi Knitwear', 'Bluewater Fabrics', 'Harbor Garments'],
+    medical: ['Clifton Diagnostics', 'Shifa Surgical Supply', 'Northstar Clinic', 'Gulberg Pharma', 'CarePoint Labs', 'Medline Hospital'],
+    it: ['Byteforge Solutions', 'Cloudnine Tech', 'Pixelbridge Digital', 'Stackline Software', 'Nimbus IT Services', 'Codehive Labs'],
+    retail: ['Metro Mart', 'Bazaar Outlet', 'Urban Boutique', 'Daily Fresh Supermarket', 'Kiosk Corner Stores', 'Spark Electronics Shop'],
+  };
+
+  let n = 0;
+  for (const [slug, list] of Object.entries(names)) {
+    for (const [i, name] of list.entries()) {
+      const [city, country, prefix] = cities[(i + n) % cities.length]!;
+      const domain = `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.example`;
+      const dedupeHash = sha256(`domain:${domain}`);
+      if (await prisma.company.findUnique({ where: { dedupeHash } })) continue;
+      const phone = `${prefix}${String(5550000 + n * 37).padStart(7, '0')}`;
+      const email = `info@${domain}`;
+      const company = await prisma.company.create({
+        data: {
+          name,
+          normalizedName: name.toLowerCase().replace(/[^a-z0-9 ]/g, '').trim(),
+          website: `https://${domain}`,
+          domain,
+          phoneE164: phone,
+          phoneHash: crypto.blindIndex(phone),
+          email,
+          emailHash: crypto.blindIndex(email),
+          city,
+          country,
+          industryId: industries.get(slug)!,
+          industryConfidence: 0.95,
+          sourceId: source.id,
+          sourceType: 'provider_api',
+          sourceUrl: `https://${domain}`,
+          lawfulBasis: 'legitimate_interest',
+          dedupeHash,
+          status: 'new',
+        },
+      });
+      // Created on its own (not as a nested write) so the encryption extension sees it.
+      await prisma.contact.create({
+        data: {
+          companyId: company.id,
+          name: `Contact at ${name}`,
+          role: 'Owner',
+          email: `owner@${domain}`,
+          emailHash: crypto.blindIndex(`owner@${domain}`),
+        },
+      });
+      n++;
+    }
+  }
+  return n;
+}
+
+async function main() {
+  const permIds = await seedPermissions();
+  const roles = await seedRoles(permIds);
+  const industries = await seedIndustriesAndGroups();
+  await seedSecuritySettings();
+  await seedUsers(roles);
+  const companies = await seedCompanies(industries);
+  console.warn(`Seed complete: ${permIds.size} permissions, ${roles.size} roles, ${industries.size} industries, ${companies} new companies.`);
+}
+
+main()
+  .catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+  })
+  .finally(() => base.$disconnect());

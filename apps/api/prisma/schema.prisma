@@ -1,0 +1,623 @@
+// LeadPilot data model.
+//
+// The whole model from the brief is defined now so later phases add columns
+// rather than reshape tables. Phase 1 only puts logic on identity, access,
+// security settings and audit.
+//
+// PII convention: fields documented with `@encrypted` hold AES-256-GCM
+// ciphertext (`enc:v1:<iv>:<tag>:<data>`) written by the Prisma client
+// extension in src/prisma/prisma.extension.ts. Values that must be looked up
+// or de-duplicated also get a sibling `*Hash` column (HMAC-SHA256 blind index).
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["fullTextSearchPostgres"]
+  binaryTargets   = ["native", "linux-musl-openssl-3.0.x", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────── Identity & access ─────────────────────────
+
+model User {
+  id                 String     @id @default(uuid()) @db.Uuid
+  /// @encrypted
+  email              String
+  emailHash          String     @unique @map("email_hash")
+  name               String
+  passwordHash       String     @map("password_hash")
+  roleId             String     @map("role_id") @db.Uuid
+  status             UserStatus @default(active)
+  twofaEnabled       Boolean    @default(false) @map("twofa_enabled")
+  mustChangePassword Boolean    @default(false) @map("must_change_password")
+  failedLoginCount   Int        @default(0) @map("failed_login_count")
+  lockedUntil        DateTime?  @map("locked_until")
+  passwordChangedAt  DateTime   @default(now()) @map("password_changed_at")
+  lastLoginAt        DateTime?  @map("last_login_at")
+  createdAt          DateTime   @default(now()) @map("created_at")
+  updatedAt          DateTime   @updatedAt @map("updated_at")
+  deletedAt          DateTime?  @map("deleted_at")
+
+  role            Role              @relation(fields: [roleId], references: [id])
+  groups          UserGroup[]
+  sessions        Session[]
+  twofa           TwofaSecret?
+  passwordHistory PasswordHistory[]
+  ownedCampaigns  Campaign[]        @relation("CampaignOwner")
+  assignedLeads   CrmLead[]         @relation("LeadAssignee")
+  conversations   Conversation[]    @relation("ConversationUser")
+
+  @@index([roleId])
+  @@map("users")
+}
+
+enum UserStatus {
+  active
+  disabled
+  invited
+}
+
+model Role {
+  id          String    @id @default(uuid()) @db.Uuid
+  name        String    @unique
+  slug        String    @unique
+  description String?
+  isSystem    Boolean   @default(false) @map("is_system")
+  dataScope   DataScope @default(all) @map("data_scope")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  users       User[]
+  permissions RolePermission[]
+
+  @@map("roles")
+}
+
+enum DataScope {
+  all
+  group
+  assigned_only
+}
+
+model Permission {
+  id          String  @id @default(uuid()) @db.Uuid
+  key         String  @unique
+  resource    String
+  action      String
+  description String?
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String @map("role_id") @db.Uuid
+  permissionId String @map("permission_id") @db.Uuid
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model Group {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique
+  description String?
+  /// Staff group for an industry; drives round-robin lead assignment in P4.
+  industryId  String?  @map("industry_id") @db.Uuid
+  rrCursor    Int      @default(0) @map("rr_cursor")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  industry Industry?   @relation(fields: [industryId], references: [id])
+  members  UserGroup[]
+
+  @@map("groups")
+}
+
+model UserGroup {
+  userId  String   @map("user_id") @db.Uuid
+  groupId String   @map("group_id") @db.Uuid
+  addedAt DateTime @default(now()) @map("added_at")
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  group Group @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@id([userId, groupId])
+  @@index([groupId])
+  @@map("user_groups")
+}
+
+/// One row per refresh token. Rotation creates a new row in the same family;
+/// presenting a rotated token again revokes the whole family.
+model Session {
+  id                String    @id @default(uuid()) @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  familyId          String    @map("family_id") @db.Uuid
+  refreshTokenHash  String    @unique @map("refresh_token_hash")
+  ip                String?
+  userAgent         String?   @map("user_agent")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  lastUsedAt        DateTime  @default(now()) @map("last_used_at")
+  expiresAt         DateTime  @map("expires_at")
+  absoluteExpiresAt DateTime  @map("absolute_expires_at")
+  revokedAt         DateTime? @map("revoked_at")
+  /// rotated | logout | logout_all | reuse_detected | admin | password_change | user_disabled | role_changed
+  revokedReason     String?   @map("revoked_reason")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([familyId])
+  @@map("sessions")
+}
+
+model TwofaSecret {
+  userId        String    @id @map("user_id") @db.Uuid
+  /// @encrypted base32 TOTP secret
+  secret        String
+  /// argon2id hashes; a used code is removed from the array
+  recoveryCodes String[]  @map("recovery_codes")
+  confirmedAt   DateTime? @map("confirmed_at")
+  /// Last accepted TOTP time step; codes at or before it are rejected (replay protection).
+  lastUsedStep  Int?      @map("last_used_step")
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("twofa_secrets")
+}
+
+model PasswordHistory {
+  id           String   @id @default(uuid()) @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  passwordHash String   @map("password_hash")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@map("password_history")
+}
+
+model SecuritySetting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("security_settings")
+}
+
+// ───────────────────────── Leads ─────────────────────────
+
+model Industry {
+  id       String   @id @default(uuid()) @db.Uuid
+  name     String   @unique
+  slug     String   @unique
+  keywords String[]
+  active   Boolean  @default(true)
+
+  companies Company[]
+  templates Template[]
+  groups    Group[]
+
+  @@map("industries")
+}
+
+model Source {
+  id        String       @id @default(uuid()) @db.Uuid
+  name      String
+  type      SourceType
+  baseUrl   String?      @map("base_url")
+  robotsOk  Boolean?     @map("robots_ok")
+  status    SourceStatus @default(active)
+  /// { rps, burst, perDomain }
+  rateLimit Json?        @map("rate_limit")
+  lastRunAt DateTime?    @map("last_run_at")
+  createdAt DateTime     @default(now()) @map("created_at")
+  updatedAt DateTime     @updatedAt @map("updated_at")
+
+  jobs      ExtractionJob[]
+  companies Company[]
+
+  @@map("sources")
+}
+
+enum SourceType {
+  provider_api
+  crawler
+}
+
+enum SourceStatus {
+  active
+  paused
+  blocked
+}
+
+model ExtractionJob {
+  id         String    @id @default(uuid()) @db.Uuid
+  sourceId   String    @map("source_id") @db.Uuid
+  query      Json
+  status     JobStatus @default(queued)
+  /// Resume point for interrupted jobs
+  cursor     Json?
+  statsJson  Json?     @map("stats_json")
+  startedAt  DateTime? @map("started_at")
+  finishedAt DateTime? @map("finished_at")
+  error      String?
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  source Source @relation(fields: [sourceId], references: [id])
+
+  @@index([sourceId, status])
+  @@map("extraction_jobs")
+}
+
+enum JobStatus {
+  queued
+  running
+  succeeded
+  failed
+  cancelled
+}
+
+model Company {
+  id                 String        @id @default(uuid()) @db.Uuid
+  name               String
+  normalizedName     String        @map("normalized_name")
+  website            String?
+  domain             String?
+  /// @encrypted
+  phoneE164          String?       @map("phone_e164")
+  phoneHash          String?       @map("phone_hash")
+  /// @encrypted
+  email              String?
+  emailHash          String?       @map("email_hash")
+  city               String?
+  /// ISO 3166-1 alpha-2
+  country            String?       @db.Char(2)
+  industryId         String?       @map("industry_id") @db.Uuid
+  industryConfidence Float?        @map("industry_confidence")
+  sourceId           String?       @map("source_id") @db.Uuid
+  sourceUrl          String?       @map("source_url")
+  sourceType         SourceType?   @map("source_type")
+  collectedAt        DateTime      @default(now()) @map("collected_at")
+  lawfulBasis        LawfulBasis   @default(legitimate_interest) @map("lawful_basis")
+  dedupeHash         String        @unique @map("dedupe_hash")
+  status             CompanyStatus @default(new)
+  retentionUntil     DateTime?     @map("retention_until")
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
+
+  industry Industry? @relation(fields: [industryId], references: [id])
+  source   Source?   @relation(fields: [sourceId], references: [id])
+  contacts Contact[]
+  crmLeads CrmLead[]
+
+  @@index([industryId, status])
+  @@index([domain])
+  @@index([city, country])
+  @@index([emailHash])
+  @@index([phoneHash])
+  @@map("companies")
+}
+
+enum LawfulBasis {
+  legitimate_interest
+  consent
+  contract
+}
+
+enum CompanyStatus {
+  new
+  review
+  active
+  contacted
+  qualified
+  customer
+  do_not_contact
+}
+
+model Contact {
+  id          String      @id @default(uuid()) @db.Uuid
+  companyId   String      @map("company_id") @db.Uuid
+  /// @encrypted
+  name        String?
+  role        String?
+  /// @encrypted
+  email       String?
+  emailHash   String?     @map("email_hash")
+  /// @encrypted
+  phoneE164   String?     @map("phone_e164")
+  phoneHash   String?     @map("phone_hash")
+  optInStatus OptInStatus @default(unknown) @map("opt_in_status")
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  company       Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  recipients    CampaignRecipient[]
+  conversations Conversation[]
+  crmLeads      CrmLead[]
+
+  @@index([companyId])
+  @@index([emailHash])
+  @@index([phoneHash])
+  @@map("contacts")
+}
+
+enum OptInStatus {
+  unknown
+  opted_in
+  opted_out
+}
+
+/// Global suppression list, checked by every channel before sending.
+model SuppressionEntry {
+  id        String   @id @default(uuid()) @db.Uuid
+  channel   Channel
+  /// HMAC blind index of the normalised email or E.164 number
+  valueHash String   @map("value_hash")
+  /// unsubscribe | bounce | complaint | stop_keyword | dsr_delete | manual
+  reason    String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([channel, valueHash])
+  @@index([valueHash])
+  @@map("suppression_list")
+}
+
+enum Channel {
+  email
+  whatsapp
+  all
+}
+
+// ───────────────────────── Outreach ─────────────────────────
+
+model Template {
+  id             String            @id @default(uuid()) @db.Uuid
+  channel        Channel
+  industryId     String?           @map("industry_id") @db.Uuid
+  name           String
+  subject        String?
+  body           String
+  variables      String[]
+  /// Adds a one-sentence LLM personalisation line grounded in lead fields
+  personalise    Boolean           @default(false)
+  waTemplateName String?           @map("wa_template_name")
+  waLanguage     String?           @map("wa_language")
+  waStatus       WaTemplateStatus? @map("wa_status")
+  createdAt      DateTime          @default(now()) @map("created_at")
+  updatedAt      DateTime          @updatedAt @map("updated_at")
+
+  industry  Industry?  @relation(fields: [industryId], references: [id])
+  campaigns Campaign[]
+
+  @@map("templates")
+}
+
+enum WaTemplateStatus {
+  pending
+  approved
+  rejected
+  paused
+  disabled
+}
+
+model Campaign {
+  id             String         @id @default(uuid()) @db.Uuid
+  name           String
+  channel        Channel
+  industryFilter Json?          @map("industry_filter")
+  templateId     String         @map("template_id") @db.Uuid
+  schedule       Json?
+  throttle       Json?
+  status         CampaignStatus @default(draft)
+  pausedReason   String?        @map("paused_reason")
+  ownerId        String         @map("owner_id") @db.Uuid
+  createdAt      DateTime       @default(now()) @map("created_at")
+  updatedAt      DateTime       @updatedAt @map("updated_at")
+
+  template   Template            @relation(fields: [templateId], references: [id])
+  owner      User                @relation("CampaignOwner", fields: [ownerId], references: [id])
+  recipients CampaignRecipient[]
+
+  @@index([status])
+  @@map("campaigns")
+}
+
+enum CampaignStatus {
+  draft
+  scheduled
+  running
+  paused
+  completed
+  cancelled
+}
+
+model CampaignRecipient {
+  campaignId    String          @map("campaign_id") @db.Uuid
+  contactId     String          @map("contact_id") @db.Uuid
+  status        RecipientStatus @default(pending)
+  providerMsgId String?         @map("provider_msg_id")
+  sentAt        DateTime?       @map("sent_at")
+  deliveredAt   DateTime?       @map("delivered_at")
+  openedAt      DateTime?       @map("opened_at")
+  clickedAt     DateTime?       @map("clicked_at")
+  repliedAt     DateTime?       @map("replied_at")
+  bounced       Boolean         @default(false)
+  complained    Boolean         @default(false)
+  unsubscribed  Boolean         @default(false)
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  contact  Contact  @relation(fields: [contactId], references: [id])
+
+  @@id([campaignId, contactId])
+  @@index([providerMsgId])
+  @@index([contactId])
+  @@map("campaign_recipients")
+}
+
+enum RecipientStatus {
+  pending
+  queued
+  sent
+  delivered
+  failed
+  skipped_suppressed
+}
+
+// ───────────────────────── Conversations & CRO ─────────────────────────
+
+model Conversation {
+  id                  String             @id @default(uuid()) @db.Uuid
+  contactId           String             @map("contact_id") @db.Uuid
+  channel             Channel
+  status              ConversationStatus @default(open)
+  waWindowExpiresAt   DateTime?          @map("wa_window_expires_at")
+  assignedAgent       AgentKind          @default(cro) @map("assigned_agent")
+  assignedUserId      String?            @map("assigned_user_id") @db.Uuid
+  unansweredFollowups Int                @default(0) @map("unanswered_followups")
+  createdAt           DateTime           @default(now()) @map("created_at")
+  updatedAt           DateTime           @updatedAt @map("updated_at")
+
+  contact        Contact         @relation(fields: [contactId], references: [id])
+  assignedUser   User?           @relation("ConversationUser", fields: [assignedUserId], references: [id])
+  messages       Message[]
+  qualifications Qualification[]
+
+  @@index([contactId, channel])
+  @@index([status])
+  @@map("conversations")
+}
+
+enum ConversationStatus {
+  open
+  escalated
+  handed_over
+  closed
+  opted_out
+}
+
+enum AgentKind {
+  cro
+  user
+}
+
+model Message {
+  id             String    @id @default(uuid()) @db.Uuid
+  conversationId String    @map("conversation_id") @db.Uuid
+  direction      Direction
+  /// @encrypted
+  body           String
+  providerMsgId  String?   @unique @map("provider_msg_id")
+  status         String?
+  aiGenerated    Boolean   @default(false) @map("ai_generated")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+  @@map("messages")
+}
+
+enum Direction {
+  inbound
+  outbound
+}
+
+model Qualification {
+  id             String   @id @default(uuid()) @db.Uuid
+  conversationId String   @map("conversation_id") @db.Uuid
+  score          Int
+  interestLevel  String   @map("interest_level")
+  industryFit    String   @map("industry_fit")
+  intent         String
+  budgetSignal   String   @map("budget_signal")
+  timelineSignal String   @map("timeline_signal")
+  decisionMaker  String   @map("decision_maker")
+  rationale      String
+  qualifiedAt    DateTime @default(now()) @map("qualified_at")
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  crmLeads     CrmLead[]
+
+  @@index([conversationId])
+  @@map("qualifications")
+}
+
+model CrmLead {
+  id              String   @id @default(uuid()) @db.Uuid
+  companyId       String   @map("company_id") @db.Uuid
+  contactId       String   @map("contact_id") @db.Uuid
+  qualificationId String?  @map("qualification_id") @db.Uuid
+  assignedToId    String?  @map("assigned_to") @db.Uuid
+  stage           String   @default("new")
+  externalCrmId   String?  @map("external_crm_id")
+  notes           String?
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  company       Company        @relation(fields: [companyId], references: [id])
+  contact       Contact        @relation(fields: [contactId], references: [id])
+  qualification Qualification? @relation(fields: [qualificationId], references: [id])
+  assignedTo    User?          @relation("LeadAssignee", fields: [assignedToId], references: [id])
+
+  @@index([assignedToId, stage])
+  @@map("crm_leads")
+}
+
+// ───────────────────────── Automation & audit ─────────────────────────
+
+model AutomationRule {
+  id             String      @id @default(uuid()) @db.Uuid
+  name           String
+  triggerType    TriggerType @map("trigger_type")
+  triggerConfig  Json        @map("trigger_config")
+  conditionsJson Json        @map("conditions_json")
+  actionsJson    Json        @map("actions_json")
+  active         Boolean     @default(true)
+  createdAt      DateTime    @default(now()) @map("created_at")
+  updatedAt      DateTime    @updatedAt @map("updated_at")
+
+  @@map("automation_rules")
+}
+
+enum TriggerType {
+  event
+  time
+}
+
+/// Append-only: UPDATE and DELETE are blocked by a trigger (prisma/sql/001_audit_append_only.sql).
+model AuditLog {
+  id         BigInt    @id @default(autoincrement())
+  actorType  ActorType @map("actor_type")
+  actorId    String?   @map("actor_id")
+  action     String
+  entity     String
+  entityId   String?   @map("entity_id")
+  beforeJson Json?     @map("before_json")
+  afterJson  Json?     @map("after_json")
+  ip         String?
+  requestId  String?   @map("request_id")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@index([entity, entityId])
+  @@index([actorId, createdAt])
+  @@index([action, createdAt])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+enum ActorType {
+  user
+  system
+  agent
+  webhook
+}

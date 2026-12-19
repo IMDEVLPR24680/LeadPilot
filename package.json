@@ -1,0 +1,33 @@
+{
+  "name": "leadpilot",
+  "private": true,
+  "version": "0.1.0",
+  "description": "LeadPilot: AI lead generation and multi-channel CRO agent platform",
+  "packageManager": "pnpm@10.18.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev --parallel",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "test:e2e": "turbo run test:e2e",
+    "format": "prettier --write .",
+    "db:up": "docker compose --env-file .env -f infra/docker-compose.yml --profile deps up -d",
+    "db:migrate": "pnpm --filter @leadpilot/api prisma:migrate",
+    "db:deploy": "pnpm --filter @leadpilot/api prisma:deploy",
+    "db:seed": "pnpm --filter @leadpilot/api prisma:seed",
+    "stack:up": "docker compose --env-file .env -f infra/docker-compose.yml --profile app up -d --build",
+    "stack:down": "docker compose --env-file .env -f infra/docker-compose.yml --profile app --profile deps down"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.36.0",
+    "eslint": "^9.36.0",
+    "prettier": "^3.6.2",
+    "turbo": "^2.5.8",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.45.0"
+  }
+}

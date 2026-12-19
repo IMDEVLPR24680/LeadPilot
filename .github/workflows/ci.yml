@@ -1,0 +1,165 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: 22
+  # Test-only values. Never reuse outside CI.
+  NODE_ENV: test
+  DATABASE_URL: postgresql://leadpilot:leadpilot_ci@localhost:5432/leadpilot_test?schema=public
+  REDIS_URL: redis://localhost:6379
+  JWT_ACCESS_SECRET: ci-access-secret-ci-access-secret-ci-access-0001
+  JWT_CHALLENGE_SECRET: ci-challenge-secret-ci-challenge-secret-ci-0002
+  DATA_ENCRYPTION_KEY: Y2ktb25seS1kYXRhLWVuY3J5cHRpb24ta2V5LTMyYiE=
+  BLIND_INDEX_KEY: Y2ktb25seS1ibGluZC1pbmRleC1rZXktMzItYnl0ZXM=
+  COOKIE_SECURE: "false"
+  SEED_ADMIN_EMAIL: admin@leadpilot.local
+  SEED_ADMIN_PASSWORD: Ci-Admin-Pass-2026!
+  SEED_DEMO_PASSWORD: Ci-Demo-Pass-2026!
+
+jobs:
+  ts:
+    name: Lint, typecheck, unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with: { node-version: ${{ env.NODE_VERSION }}, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @leadpilot/api exec prisma validate
+      - run: pnpm --filter @leadpilot/api exec prisma generate
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+
+  api-e2e:
+    name: API e2e (Postgres + Redis)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_USER: leadpilot, POSTGRES_PASSWORD: leadpilot_ci, POSTGRES_DB: leadpilot_test }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U leadpilot" --health-interval 5s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with: { node-version: ${{ env.NODE_VERSION }}, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @leadpilot/shared build
+      - run: pnpm --filter @leadpilot/api exec prisma generate
+      - name: Migrate, apply audit trigger, seed
+        working-directory: apps/api
+        env: { SEED: "true", NODE_ENV: development }
+        run: sh ../../infra/docker/migrate.sh
+      - name: Migrations match the schema
+        working-directory: apps/api
+        run: |
+          if [ -d prisma/migrations ]; then
+            pnpm exec prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma \
+              --shadow-database-url "postgresql://leadpilot:leadpilot_ci@localhost:5432/shadow?schema=public" --exit-code
+          else
+            echo "::warning::No Prisma migrations committed yet; schema was pushed. Generate the init migration."
+          fi
+      - run: pnpm --filter @leadpilot/api test:e2e
+
+  web-e2e:
+    name: Web e2e (Playwright, full stack)
+    runs-on: ubuntu-latest
+    env:
+      # The compose stack is seeded from .env.example's dev values.
+      SEED_DEMO_PASSWORD: ChangeMe!Demo2026
+      # The suite signs in more than 5 times a minute from one IP.
+      AUTH_RATE_LIMIT_PER_MINUTE: "60"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with: { node-version: ${{ env.NODE_VERSION }}, cache: pnpm }
+      - run: cp .env.example .env
+      - run: docker compose --env-file .env -f infra/docker-compose.yml --profile app up -d --build --wait
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @leadpilot/web exec playwright install --with-deps chromium
+      - run: pnpm --filter @leadpilot/web test:e2e
+        env: { E2E_BASE_URL: "http://localhost:3000" }
+      - if: failure()
+        run: docker compose --env-file .env -f infra/docker-compose.yml --profile app logs --no-color > compose.log
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-e2e-debug
+          path: |
+            compose.log
+            apps/web/playwright-report
+            apps/web/test-results
+
+  python:
+    name: Python ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [extractor, agents]
+    defaults:
+      run:
+        working-directory: services/${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with: { python-version: "3.12" }
+      - run: uv sync
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy src tests
+      - run: uv run pytest -q
+
+  security:
+    name: Dependency and secret scanning
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with: { node-version: ${{ env.NODE_VERSION }}, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm audit --prod --audit-level high
+      - uses: astral-sh/setup-uv@v6
+        with: { python-version: "3.12" }
+      - name: pip-audit
+        run: |
+          for s in extractor agents; do (cd services/$s && uv sync && uv run pip-audit --strict --skip-editable); done
+      - uses: gitleaks/gitleaks-action@v2
+        env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+
+  docker:
+    name: Build images + Trivy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - run: docker build -f infra/docker/api.Dockerfile --target runtime -t leadpilot-api:ci .
+      - run: docker build -f infra/docker/web.Dockerfile -t leadpilot-web:ci .
+      - run: docker build -t leadpilot-extractor:ci services/extractor
+      - run: docker build -t leadpilot-agents:ci services/agents
+      - uses: aquasecurity/trivy-action@0.33.1
+        with:
+          image-ref: leadpilot-api:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"

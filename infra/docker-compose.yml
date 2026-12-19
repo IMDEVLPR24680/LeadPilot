@@ -1,0 +1,114 @@
+# LeadPilot local stack.
+#
+#   Everything in containers:   pnpm stack:up
+#     (= docker compose --env-file .env -f infra/docker-compose.yml --profile app up -d --build)
+#   Only Postgres/Redis/Mailpit (run api + web on the host with hot reload):
+#                               pnpm db:up
+#
+# Run from the repo root with --env-file .env (copy .env.example first).
+
+name: leadpilot
+
+x-env: &app-env
+  NODE_ENV: development
+  DRY_RUN: ${DRY_RUN:-true}
+  DATABASE_URL: postgresql://${POSTGRES_USER:-leadpilot}:${POSTGRES_PASSWORD:-leadpilot_dev}@postgres:5432/${POSTGRES_DB:-leadpilot}?schema=public
+  REDIS_URL: redis://redis:6379
+  JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set JWT_ACCESS_SECRET in .env}
+  JWT_CHALLENGE_SECRET: ${JWT_CHALLENGE_SECRET:?set JWT_CHALLENGE_SECRET in .env}
+  DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:?set DATA_ENCRYPTION_KEY in .env}
+  BLIND_INDEX_KEY: ${BLIND_INDEX_KEY:?set BLIND_INDEX_KEY in .env}
+  SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@leadpilot.local}
+  SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+  SEED_DEMO_PASSWORD: ${SEED_DEMO_PASSWORD:-}
+  AUTH_RATE_LIMIT_PER_MINUTE: ${AUTH_RATE_LIMIT_PER_MINUTE:-5}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    profiles: [deps, app]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-leadpilot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-leadpilot_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-leadpilot}
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    profiles: [deps, app]
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["127.0.0.1:6379:6379"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Catches every email in dev (UI on http://localhost:8025). Used from Phase 3.
+  mailpit:
+    image: axllent/mailpit:v1.27
+    profiles: [deps, app]
+    ports: ["127.0.0.1:8025:8025", "127.0.0.1:1025:1025"]
+
+  migrate:
+    build: { context: .., dockerfile: infra/docker/api.Dockerfile, target: migrate }
+    profiles: [app]
+    environment:
+      <<: *app-env
+      SEED: "true"
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  api:
+    build: { context: .., dockerfile: infra/docker/api.Dockerfile, target: runtime }
+    profiles: [app]
+    environment:
+      <<: *app-env
+      API_PORT: 4000
+      # Requests arrive through the web container's proxy.
+      TRUST_PROXY: 1
+      CORS_ORIGINS: http://localhost:3000
+      LOG_PRETTY: "false"
+    ports: ["127.0.0.1:4000:4000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  web:
+    build:
+      context: ..
+      dockerfile: infra/docker/web.Dockerfile
+      args: { API_INTERNAL_URL: http://api:4000 }
+    profiles: [app]
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on:
+      api: { condition: service_healthy }
+
+  extractor:
+    build: { context: ../services/extractor }
+    profiles: [app]
+    environment:
+      DRY_RUN: ${DRY_RUN:-true}
+    ports: ["127.0.0.1:8001:8001"]
+
+  agents:
+    build: { context: ../services/agents }
+    profiles: [app]
+    environment:
+      DRY_RUN: ${DRY_RUN:-true}
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      LLM_MODEL: ${LLM_MODEL:-}
+    ports: ["127.0.0.1:8002:8002"]
+
+volumes:
+  pgdata:
+  redisdata:
