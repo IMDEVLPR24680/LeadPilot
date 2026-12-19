@@ -12,3 +12,10 @@ onlyBuiltDependencies:
   - "sharp"
   - "@nestjs/core"
   - "unrs-resolver"
+
+# Patched versions of transitive dependencies flagged by `pnpm audit` (CI fails on high).
+# Remove each once the parent package (next, prisma) ships the fix itself.
+overrides:
+  postcss@<8.5.23: ^8.5.23
+  effect@<3.22.1: ^3.22.1
+  deepmerge-ts@<8.0.0: ^8.0.0

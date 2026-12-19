@@ -2,7 +2,7 @@
 # Build context: repository root.
 
 FROM node:22-alpine AS base
-RUN apk add --no-cache openssl libc6-compat && corepack enable
+RUN apk upgrade --no-cache && apk add --no-cache openssl libc6-compat && corepack enable
 WORKDIR /repo
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH CI=true
 
@@ -31,7 +31,12 @@ CMD ["sh", "/usr/local/bin/migrate.sh"]
 # ── Runtime ──────────────────────────────────────────────────────────────────
 # Phase 1 keeps the full workspace install for simplicity; P6 slims this with
 # `pnpm deploy --prod` once the image is load-tested.
-FROM base AS runtime
+FROM node:22-alpine AS runtime
+# The app only needs `node`: drop the bundled package managers (npm, corepack,
+# yarn) so their dependencies don't ship, and patch the OS packages.
+RUN apk upgrade --no-cache && apk add --no-cache openssl libc6-compat \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-* \
+           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
 ENV NODE_ENV=production
 COPY --from=build --chown=node:node /repo /repo
 WORKDIR /repo/apps/api

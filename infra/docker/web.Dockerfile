@@ -2,7 +2,7 @@
 # Build context: repository root.
 
 FROM node:22-alpine AS base
-RUN apk add --no-cache libc6-compat && corepack enable
+RUN apk upgrade --no-cache && apk add --no-cache libc6-compat && corepack enable
 WORKDIR /repo
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH CI=true NEXT_TELEMETRY_DISABLED=1
 

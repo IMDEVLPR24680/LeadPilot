@@ -70,12 +70,10 @@ jobs:
       - name: Migrations match the schema
         working-directory: apps/api
         run: |
-          if [ -d prisma/migrations ]; then
-            pnpm exec prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma \
-              --shadow-database-url "postgresql://leadpilot:leadpilot_ci@localhost:5432/shadow?schema=public" --exit-code
-          else
-            echo "::warning::No Prisma migrations committed yet; schema was pushed. Generate the init migration."
-          fi
+          # Prisma replays the migrations into an empty shadow database, which must exist.
+          echo "CREATE DATABASE shadow;" | pnpm exec prisma db execute --stdin --url "$DATABASE_URL"
+          pnpm exec prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma \
+            --shadow-database-url "postgresql://leadpilot:leadpilot_ci@localhost:5432/shadow?schema=public" --exit-code
       - run: pnpm --filter @leadpilot/api test:e2e
 
   web-e2e:
@@ -141,8 +139,12 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with: { python-version: "3.12" }
       - name: pip-audit
+        # Audits the exact pinned versions from uv.lock (our own package is left out).
         run: |
-          for s in extractor agents; do (cd services/$s && uv sync && uv run pip-audit --strict --skip-editable); done
+          for s in extractor agents; do
+            (cd services/$s && uv sync --frozen && uv export --frozen --no-emit-project --quiet -o "$RUNNER_TEMP/req-$s.txt" \
+              && uv run pip-audit --strict --disable-pip --require-hashes -r "$RUNNER_TEMP/req-$s.txt")
+          done
       - uses: gitleaks/gitleaks-action@v2
         env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
 
@@ -156,7 +158,7 @@ jobs:
       - run: docker build -f infra/docker/web.Dockerfile -t leadpilot-web:ci .
       - run: docker build -t leadpilot-extractor:ci services/extractor
       - run: docker build -t leadpilot-agents:ci services/agents
-      - uses: aquasecurity/trivy-action@0.33.1
+      - uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: leadpilot-api:ci
           severity: CRITICAL,HIGH
