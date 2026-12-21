@@ -49,6 +49,9 @@ function Settings() {
             lockoutThreshold: Number(f.get('lockoutThreshold')),
             lockoutMinutes: Number(f.get('lockoutMinutes')),
             leadRetentionDays: Number(f.get('leadRetentionDays')),
+            auditRetentionMonths: Number(f.get('auditRetentionMonths')),
+            webhookRetentionDays: Number(f.get('webhookRetentionDays')),
+            automationEventRetentionDays: Number(f.get('automationEventRetentionDays')),
             require2faRoles: roles.data ? [...f.getAll('require2faRoles').map(String), 'super_admin'].filter((v, i, a) => a.indexOf(v) === i) : s.require2faRoles,
           };
           setBusy(true);
@@ -93,14 +96,23 @@ function Settings() {
           </Card>
           <Card>
             <CardHeader>
-              <CardTitle>Lead retention</CardTitle>
+              <CardTitle>Data retention</CardTitle>
               <CardDescription>
-                Leads nobody has worked on are deleted this many days after they were last seen (GDPR storage limitation). Leads handed to the CRM are kept.
+                Leads nobody has worked on are deleted this many days after they were last seen (GDPR storage limitation). Leads handed to the CRM are kept. Logs are cleared by a nightly job.
               </CardDescription>
             </CardHeader>
             <CardContent className="grid gap-4 sm:grid-cols-2">
               <Field label="Keep unworked leads for (days)" htmlFor="ret">
                 <Input id="ret" name="leadRetentionDays" type="number" min={30} max={3650} defaultValue={s.leadRetentionDays} />
+              </Field>
+              <Field label="Keep the audit log for (months)" htmlFor="ret-audit">
+                <Input id="ret-audit" name="auditRetentionMonths" type="number" min={12} max={120} defaultValue={s.auditRetentionMonths} />
+              </Field>
+              <Field label="Keep raw webhook data for (days)" htmlFor="ret-webhook">
+                <Input id="ret-webhook" name="webhookRetentionDays" type="number" min={30} max={3650} defaultValue={s.webhookRetentionDays} />
+              </Field>
+              <Field label="Keep automation events for (days)" htmlFor="ret-events">
+                <Input id="ret-events" name="automationEventRetentionDays" type="number" min={7} max={365} defaultValue={s.automationEventRetentionDays} />
               </Field>
             </CardContent>
           </Card>

@@ -6,6 +6,8 @@ import helmet from 'helmet';
 import { API_PREFIX, COOKIES } from '@leadpilot/shared';
 import { getEnv } from './config/env';
 import { RequestContextMiddleware } from './common/context/request-context.middleware';
+import type { Request, Response } from 'express';
+import { httpDuration } from './observability/metrics';
 
 // BigInt (audit log ids) is not JSON-serialisable by default.
 (BigInt.prototype as unknown as { toJSON: () => string }).toJSON = function (this: bigint) {
@@ -20,6 +22,15 @@ export function configureApp(app: NestExpressApplication): void {
   // First middleware: everything after it (logging, guards, Prisma audit) sees the request context.
   const requestContext = new RequestContextMiddleware();
   app.use(requestContext.use.bind(requestContext));
+  // Request timings for Prometheus, labelled by route pattern (never the raw URL, which holds ids).
+  app.use((req: Request, res: Response, next: () => void) => {
+    const end = httpDuration.startTimer();
+    res.on('finish', () => {
+      const route = (req as Request & { route?: { path?: string } }).route?.path;
+      end({ method: req.method, route: route ? `${req.baseUrl}${route}` : 'unmatched', status: String(res.statusCode) });
+    });
+    next();
+  });
   // /internal/* (service-to-service) stays outside the public prefix, so the web
   // proxy and the public load balancer, which only forward /api/v1/*, never reach it.
   app.setGlobalPrefix(API_PREFIX.replace(/^\//, ''), { exclude: [{ path: 'internal/{*rest}', method: RequestMethod.ALL }] });
@@ -41,8 +52,8 @@ export function configureApp(app: NestExpressApplication): void {
 export function buildOpenApi(app: INestApplication): OpenAPIObject {
   const config = new DocumentBuilder()
     .setTitle('LeadPilot API')
-    .setDescription('Auth, RBAC, users, roles, groups, security and audit (Phase 1).')
-    .setVersion('0.1.0')
+    .setDescription('Lead generation and outreach: auth and RBAC, leads and extraction, email and WhatsApp campaigns, the CRO agent and CRM, automation and analytics. Webhooks are signed by each provider.')
+    .setVersion('1.0.0')
     .addBearerAuth()
     .addCookieAuth(COOKIES.access)
     .build();

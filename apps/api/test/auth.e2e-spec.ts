@@ -274,8 +274,8 @@ describe('audit', () => {
 
   it('audit rows cannot be changed or deleted', async () => {
     const row = await db.auditLog.findFirst();
-    await expect(db.auditLog.update({ where: { id: row!.id }, data: { action: 'tampered' } })).rejects.toThrow();
-    await expect(db.auditLog.delete({ where: { id: row!.id } })).rejects.toThrow();
+    await expect(db.auditLog.update({ where: { id_createdAt: { id: row!.id, createdAt: row!.createdAt } }, data: { action: 'tampered' } })).rejects.toThrow();
+    await expect(db.auditLog.delete({ where: { id_createdAt: { id: row!.id, createdAt: row!.createdAt } } })).rejects.toThrow();
   });
 
   it('the audit API lists entries newest first', async () => {

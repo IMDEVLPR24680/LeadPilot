@@ -55,7 +55,7 @@ function Campaigns() {
       <div className="mb-3 w-48">
         <Select aria-label="Status" value={status} onChange={(e) => (setStatus(e.target.value as CampaignStatusValue | ''), setPage(1))}>
           <option value="">All statuses</option>
-          {['draft', 'scheduled', 'running', 'paused', 'completed', 'cancelled'].map((s) => (
+          {['draft', 'launching', 'scheduled', 'running', 'paused', 'completed', 'cancelled'].map((s) => (
             <option key={s} value={s}>
               {s}
             </option>

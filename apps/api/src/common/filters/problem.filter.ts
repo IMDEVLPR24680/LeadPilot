@@ -2,6 +2,7 @@ import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logge
 import { Prisma } from '@prisma/client';
 import type { Response } from 'express';
 import { RequestContext } from '../context/request-context';
+import * as Sentry from '@sentry/nestjs';
 
 /**
  * Turns every error into `{ statusCode, code, message, errors?, requestId }`.
@@ -54,6 +55,8 @@ export class ProblemFilter implements ExceptionFilter {
     }
 
     this.logger.error({ err: exception, requestId }, 'Unhandled error');
+    // A no-op unless SENTRY_DSN is set; the event carries no request data (see observability/instrument.ts).
+    Sentry.captureException(exception, { tags: { requestId } });
     res.status(500).json({ statusCode: 500, code: 'INTERNAL_ERROR', message: 'Something went wrong', requestId });
   }
 }

@@ -19,7 +19,9 @@
     "prisma:deploy": "dotenv -e ../../.env -- prisma migrate deploy && dotenv -e ../../.env -- prisma db execute --file prisma/sql/001_audit_append_only.sql --schema prisma/schema.prisma",
     "prisma:seed": "dotenv -e ../../.env -- prisma db seed",
     "prisma:studio": "dotenv -e ../../.env -- prisma studio",
-    "openapi:export": "node dist/scripts/export-openapi.js"
+    "openapi:export": "node dist/scripts/export-openapi.js",
+    "load:generate": "tsx src/scripts/generate-load-data.ts",
+    "load:automation": "node dist/scripts/automation-load.js"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
@@ -34,7 +36,17 @@
     "@nestjs/schedule": "^6.1.3",
     "@nestjs/swagger": "^11.2.0",
     "@nestjs/throttler": "^6.4.0",
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.303.0",
+    "@opentelemetry/instrumentation-express": "^0.75.0",
+    "@opentelemetry/instrumentation-http": "^0.303.0",
+    "@opentelemetry/instrumentation-ioredis": "^0.75.0",
+    "@opentelemetry/resources": "^3.2.0",
+    "@opentelemetry/sdk-node": "^0.303.0",
+    "@opentelemetry/semantic-conventions": "^1.45.0",
     "@prisma/client": "^6.16.3",
+    "@prisma/instrumentation": "6.19.3",
+    "@sentry/nestjs": "^11.28.0",
     "argon2": "^0.44.0",
     "bullmq": "^6.9.0",
     "cookie-parser": "^1.4.7",
@@ -49,6 +61,7 @@
     "nodemailer": "^10.6.8",
     "pino": "^9.12.0",
     "pino-http": "^10.5.0",
+    "prom-client": "^15.1.3",
     "qrcode": "^1.5.4",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",

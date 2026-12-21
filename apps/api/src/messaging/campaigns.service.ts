@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { Prisma, type Campaign } from '@prisma/client';
 import {
   audienceSchema,
@@ -13,7 +13,10 @@ import {
   type RecipientStatusValue,
   type SendChannel,
 } from '@leadpilot/shared';
+import type Redis from 'ioredis';
 import { getEnv } from '../config/env';
+import { REDIS } from '../redis/redis.module';
+import { withRedisLock } from '../redis/lock';
 import { AuditService } from '../audit/audit.service';
 import { FieldCrypto } from '../common/crypto/field-crypto';
 import { PRISMA } from '../prisma/prisma.module';
@@ -24,6 +27,7 @@ import { ChannelsService } from './channels.service';
 import { consentBlocks, consentMode } from './consent';
 import { hasPlaceholders } from './render';
 import { maskEmail, maskPhone, newTrackingToken } from './tracking';
+import { cityVariants } from '../leads/city';
 import { TemplatesService } from './templates.service';
 
 const include = {
@@ -51,6 +55,17 @@ interface Candidate {
 }
 
 const CHUNK = 1000;
+/** Audiences are read this many companies at a time, up to MAX_AUDIENCE (larger ones are refused, never cut short). */
+const AUDIENCE_PAGE = 5_000;
+export const MAX_AUDIENCE = 200_000;
+/**
+ * Audiences up to this many companies are built during the launch request; larger ones by the
+ * worker, while the campaign shows "launching" (P6: 145k recipients took 90 s, past the load
+ * balancer's and CloudFront's 60 s).
+ */
+export const INLINE_LAUNCH_MAX = 5_000;
+/** How often the worker looks for campaigns waiting to be built. */
+const LAUNCH_POLL_MS = 5_000;
 function chunks<T>(xs: T[], n = CHUNK): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n));
@@ -58,15 +73,38 @@ function chunks<T>(xs: T[], n = CHUNK): T[][] {
 }
 
 @Injectable()
-export class CampaignsService {
+export class CampaignsService implements OnApplicationBootstrap, OnModuleDestroy {
+  private readonly logger = new Logger(CampaignsService.name);
+  private timer?: NodeJS.Timeout;
+  private building = false;
+  /** Overridden in tests to send a small audience down the worker's path. */
+  inlineLaunchMax = INLINE_LAUNCH_MAX;
+
   constructor(
     @Inject(PRISMA) private readonly prisma: AppPrismaClient,
+    @Inject(REDIS) private readonly redis: Redis,
     private readonly crypto: FieldCrypto,
     private readonly channels: ChannelsService,
     private readonly templates: TemplatesService,
     private readonly metrics: CampaignMetricsService,
     private readonly audit: AuditService,
   ) {}
+
+  onApplicationBootstrap(): void {
+    if (!getEnv().RUN_WORKERS) return;
+    this.timer = setInterval(() => {
+      if (this.building) return;
+      this.building = true;
+      // One builder across workers; the lock outlives the largest build (about 2 minutes at 200k).
+      withRedisLock(this.redis, 'lp:lock:campaign-launch', 15 * 60_000, () => this.buildLaunching())
+        .catch((err: Error) => this.logger.error(`Campaign launch failed: ${err.message}`))
+        .finally(() => (this.building = false));
+    }, LAUNCH_POLL_MS);
+  }
+
+  onModuleDestroy(): void {
+    if (this.timer) clearInterval(this.timer);
+  }
 
   private async item(c: CampaignRow): Promise<CampaignItem> {
     return {
@@ -188,7 +226,7 @@ export class CampaignsService {
       status: { in: a.statuses },
       ...(a.industryIds.length ? { industryId: { in: a.industryIds } } : {}),
       ...(a.countries.length ? { country: { in: a.countries } } : {}),
-      ...(a.cities.length ? { OR: a.cities.map((city) => ({ city: { equals: city, mode: 'insensitive' as const } })) } : {}),
+      ...(a.cities.length ? { city: { in: a.cities.flatMap(cityVariants) } } : {}),
       ...(a.minConfidence > 0 ? { industryConfidence: { gte: a.minConfidence } } : {}),
     };
   }
@@ -199,18 +237,31 @@ export class CampaignsService {
    * Every check the send worker repeats is applied here, so the preview is honest.
    */
   private async candidates(channel: SendChannel, a: Audience): Promise<Candidate[]> {
-    const companies = await this.prisma.company.findMany({
-      where: this.companyWhere(a),
-      select: {
-        id: true,
-        email: true,
-        phoneE164: true,
-        country: true,
-        contacts: { select: { id: true, email: true, phoneE164: true, isGeneral: true, optInStatus: true, waOptInStatus: true }, orderBy: [{ isGeneral: 'asc' }, { createdAt: 'asc' }] },
-      },
-      orderBy: { createdAt: 'asc' },
-      take: 50_000,
-    });
+    // A page at a time (P6: previously one query, silently cut off at 50,000 companies).
+    const companies = [];
+    for (let after: string | undefined; ; ) {
+      const page = await this.prisma.company.findMany({
+        where: { ...this.companyWhere(a), ...(after ? { id: { gt: after } } : {}) },
+        select: {
+          id: true,
+          email: true,
+          phoneE164: true,
+          country: true,
+          contacts: { select: { id: true, email: true, phoneE164: true, isGeneral: true, optInStatus: true, waOptInStatus: true }, orderBy: [{ isGeneral: 'asc' }, { createdAt: 'asc' }] },
+        },
+        orderBy: { id: 'asc' },
+        take: AUDIENCE_PAGE,
+      });
+      companies.push(...page);
+      if (page.length < AUDIENCE_PAGE) break;
+      if (companies.length >= MAX_AUDIENCE) {
+        throw new BadRequestException({
+          code: 'AUDIENCE_TOO_LARGE',
+          message: `This audience has more than ${MAX_AUDIENCE.toLocaleString('en')} companies. Narrow it (industry, country, city) or split it into several campaigns.`,
+        });
+      }
+      after = page.at(-1)!.id;
+    }
     const rules = await this.channels.consentRules();
     const addr = (x: { email: string | null; phoneE164: string | null }) => (channel === 'email' ? x.email : x.phoneE164);
 
@@ -304,7 +355,10 @@ export class CampaignsService {
     return { ...this.summarise(cands), sample, warnings };
   }
 
-  /** Builds the recipient list and starts (or schedules) the campaign. */
+  /**
+   * Starts (or schedules) the campaign. Small audiences are built right away; larger ones are
+   * marked "launching" and built by the worker (buildLaunching), so the request returns at once.
+   */
   async launch(user: AuthUser, id: string): Promise<CampaignItem> {
     const c = await this.row(id);
     if (c.status !== 'draft') throw new ConflictException({ code: 'CAMPAIGN_NOT_DRAFT', message: 'Only a draft can be launched' });
@@ -313,6 +367,44 @@ export class CampaignsService {
     if (problems.blocking.length) throw new ConflictException({ code: 'CAMPAIGN_NOT_READY', message: problems.blocking.join(' ') });
 
     const audience = audienceSchema.parse(c.audience ?? {});
+    const size = await this.prisma.company.count({ where: this.companyWhere(audience) });
+    if (size > MAX_AUDIENCE) {
+      throw new BadRequestException({
+        code: 'AUDIENCE_TOO_LARGE',
+        message: `This audience has more than ${MAX_AUDIENCE.toLocaleString('en')} companies. Narrow it (industry, country, city) or split it into several campaigns.`,
+      });
+    }
+    if (size > this.inlineLaunchMax) {
+      await this.prisma.campaign.update({ where: { id }, data: { status: 'launching', launchedById: user.id, pausedReason: null } });
+      await this.audit.record({ action: 'campaign.launch', entity: 'Campaign', entityId: id, after: { companies: size, building: 'worker', dryRun: getEnv().DRY_RUN } });
+      return this.get(id);
+    }
+    await this.build(c, user.id, audience);
+    return this.get(id);
+  }
+
+  /** Worker: builds every campaign waiting in "launching". A failure puts it back to draft with the reason. */
+  async buildLaunching(): Promise<number> {
+    const waiting = await this.prisma.campaign.findMany({ where: { status: 'launching' }, include, orderBy: { updatedAt: 'asc' } });
+    for (const c of waiting) {
+      try {
+        await this.build(c, c.launchedById ?? c.ownerId, audienceSchema.parse(c.audience ?? {}));
+      } catch (err) {
+        const reason = (err as { response?: { message?: string } }).response?.message ?? (err as Error).message;
+        this.logger.warn(`Campaign ${c.id} could not be launched: ${reason}`);
+        await this.prisma.campaign.updateMany({ where: { id: c.id, status: 'launching' }, data: { status: 'draft', pausedReason: `Launch failed: ${reason}`.slice(0, 500) } });
+        await this.prisma.notification.create({
+          data: { userId: c.launchedById ?? c.ownerId, type: 'campaign_launch_failed', title: `“${c.name}” couldn’t be launched`, body: reason.slice(0, 500), link: `/campaigns/${c.id}` },
+        });
+      }
+    }
+    return waiting.length;
+  }
+
+  /** Builds the recipient list and starts (or schedules) the campaign. Safe to repeat after a crash. */
+  private async build(c: CampaignRow, userId: string, audience: Audience): Promise<void> {
+    const id = c.id;
+    const channel = c.channel as SendChannel;
     const cands = (await this.candidates(channel, audience)).filter((x) => x.skip !== 'recentlyContacted');
     const summary = this.summarise(cands);
     if (!summary.willSend) throw new ConflictException({ code: 'CAMPAIGN_EMPTY', message: 'Nobody in this audience can be sent to' });
@@ -347,13 +439,18 @@ export class CampaignsService {
 
     const now = new Date();
     const scheduled = c.startAt && c.startAt > now;
-    await this.prisma.campaign.update({
-      where: { id },
-      data: { status: scheduled ? 'scheduled' : 'running', startedAt: scheduled ? null : now, launchedById: user.id, pausedReason: null },
+    // Only from draft (inline) or launching (worker): a campaign cancelled meanwhile stays cancelled.
+    const started = await this.prisma.campaign.updateMany({
+      where: { id, status: { in: ['draft', 'launching'] } },
+      data: { status: scheduled ? 'scheduled' : 'running', startedAt: scheduled ? null : now, launchedById: userId, pausedReason: null },
     });
+    if (!started.count) {
+      await this.prisma.campaignRecipient.updateMany({ where: { campaignId: id, status: 'pending' }, data: { status: 'failed', failureReason: 'Campaign cancelled' } });
+      return;
+    }
     await this.audit.record({ action: 'campaign.launch', entity: 'Campaign', entityId: id, after: { ...summary, scheduled: !!scheduled, dryRun: getEnv().DRY_RUN } });
-    return this.get(id);
   }
+
 
   async pause(user: AuthUser, id: string): Promise<CampaignItem> {
     const c = await this.row(id);

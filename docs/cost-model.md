@@ -36,16 +36,24 @@ BSPs such as Twilio add their own per-message fee; the Cloud API direct has none
 | Email personalisation line (P3) | 400 in, 60 out, plus some thinking at low effort | about 0.003–0.005 | one per recipient per campaign |
 | CRO conversation turn (P4, estimate) | 3,000 in, 300 out | about 0.018 | about 4 per conversation → about 0.07 a conversation |
 
-## AWS (production, P6 estimate, small footprint)
+## AWS (eu-west-1, as built in P6)
 
-| Item | Monthly |
-|---|---|
-| ECS Fargate: api, api-worker, web, extractor, worker, agents (small tasks) | 90–150 |
-| RDS PostgreSQL db.t4g.small, Multi-AZ, 50 GB | 70–90 |
-| ElastiCache Redis cache.t4g.micro | 15 |
-| ALB + CloudFront + WAF (base rules) | 35–50 |
-| S3, CloudWatch logs, Secrets Manager, backups | 15–30 |
-| **Total** | **about 225–335** |
+Estimates in US dollars from list prices; check them with the AWS Pricing Calculator for the
+account, and against the first month's bill (AWS Budgets alerts at 80% and 100%).
+
+| Item | Production | Staging (scaled to zero overnight) |
+|---|---|---|
+| ECS Fargate: web and api ×2, api-worker, extractor, extractor-worker, agents, each with a collector sidecar | 100–160 | 15–35 |
+| RDS PostgreSQL 17, db.t4g.small, 50 GB (production Multi-AZ) | 70–90 | 15–25 (keeps running) |
+| ElastiCache Redis cache.t4g.micro | 15 | 15 |
+| NAT gateway (one) and its data | 35–45 | 35–45 |
+| Internal load balancer, CloudFront, WAF (managed rules) | 35–50 | 20–30 |
+| CloudWatch logs, Secrets Manager, KMS, ECR, backups (+ weekly copy to eu-central-1) | 15–30 | 5–10 |
+| **Total** | **about 270–390** | **about 105–160** |
+| Monitoring: Managed Prometheus and X-Ray (Sentry free plan; Managed Grafana optional, about 9 per editor) | 15–30 | 5–10 |
+
+Staging's floor is the NAT gateway, Redis and the database, which don't scale to zero. To cut
+it further, destroy staging between uses (`terraform destroy`) and recreate it when needed.
 
 ## Monthly estimate
 
@@ -55,7 +63,7 @@ BSPs such as Twilio add their own per-message fee; the Cloud API direct has none
 | Personalisation | 0.50 | 5 | leads × 3 × 0.0017 (one line reused across touches: ÷3) |
 | WhatsApp templates (20% opt in, 2 templates each, UAE rate) | 2.30 | 23 | leads × 0.2 × 2 × rate |
 | CRO conversations (10% reply) | 0.70 | 7 | leads × 0.1 × 0.07 |
-| AWS | 225–335 | 225–335 | fixed at this scale |
+| AWS (production) | 270–390 | 270–390 | fixed at this scale |
 
 At this volume, AWS hosting is nearly the whole bill; messaging and AI are a few dollars.
 

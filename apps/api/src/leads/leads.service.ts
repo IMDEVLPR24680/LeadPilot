@@ -1,5 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import { Prisma, PrismaClient, type Company, type Contact } from '@prisma/client';
+import type Redis from 'ioredis';
 import type {
   BulkLeadsInput,
   CategoryMethod,
@@ -15,7 +17,14 @@ import { FieldCrypto } from '../common/crypto/field-crypto';
 import { BASE_PRISMA, PRISMA } from '../prisma/prisma.module';
 import type { AppPrismaClient } from '../prisma/prisma.extension';
 import type { AuthUser } from '../rbac/decorators';
+import { cityFilter } from './city';
+import { REDIS } from '../redis/redis.module';
 import { dedupeHash, normaliseDomain, normaliseEmail, normaliseName, normalisePhone, normaliseWebsite } from './lead-normalise';
+
+/** The lead list counts and pages up to this many rows (P6). */
+export const LIST_COUNT_CAP = 10_000;
+const COUNT_CACHE_MIN = 5_000;
+const COUNT_CACHE_SECONDS = 60;
 
 const include = {
   industry: { select: { id: true, name: true } },
@@ -30,7 +39,22 @@ export class LeadsService {
     @Inject(BASE_PRISMA) private readonly base: PrismaClient,
     private readonly crypto: FieldCrypto,
     private readonly audit: AuditService,
+    @Inject(REDIS) private readonly redis: Redis,
   ) {}
+
+  /**
+   * Exact number of matching leads. Large counts are cached for a minute per filter (and per
+   * user scope), so paging through a big list doesn't count it again on every page.
+   */
+  private async countLeads(where: Prisma.CompanyWhereInput): Promise<number> {
+    const key = `lp:leads:count:${createHash('sha1').update(JSON.stringify(where)).digest('hex')}`;
+    const cached = await this.redis.get(key);
+    if (cached !== null) return Number(cached);
+    // No `take`: Prisma's capped count orders by id, which walks the whole primary key (P6).
+    const n = await this.prisma.company.count({ where });
+    if (n >= COUNT_CACHE_MIN) await this.redis.set(key, String(n), 'EX', COUNT_CACHE_SECONDS);
+    return n;
+  }
 
   /**
    * Row-level scope from the user's role: everything, the industries of the
@@ -52,28 +76,37 @@ export class LeadsService {
     }
   }
 
-  buildWhere(q: Omit<ListLeadsQuery, 'page' | 'pageSize'>): Prisma.CompanyWhereInput {
+  async buildWhere(q: Omit<ListLeadsQuery, 'page' | 'pageSize'>): Promise<Prisma.CompanyWhereInput> {
     const and: Prisma.CompanyWhereInput[] = [];
     if (q.industryId === 'none') and.push({ industryId: null });
     else if (q.industryId) and.push({ industryId: q.industryId });
     if (q.sourceId) and.push({ sourceId: q.sourceId });
     if (q.status) and.push({ status: q.status });
     if (q.country) and.push({ country: q.country });
-    if (q.city) and.push({ city: { equals: q.city, mode: 'insensitive' } });
+    if (q.city) and.push(cityFilter(q.city));
     if (q.maxConfidence !== undefined) and.push({ OR: [{ industryConfidence: { lte: q.maxConfidence } }, { industryConfidence: null }] });
     if (q.search) {
       const s = q.search.trim();
-      const or: Prisma.CompanyWhereInput[] = [
-        { name: { contains: s, mode: 'insensitive' } },
-        { domain: { contains: s.toLowerCase() } },
-        { city: { contains: s, mode: 'insensitive' } },
-      ];
-      // Email and phone are encrypted: match them exactly through the blind index.
+      // Email and phone are encrypted: an exact address goes straight to the blind index, on
+      // the company or any of its contacts. The contacts are looked up first so both halves use
+      // an index (P6: OR-ing with the text match, or with a contacts subquery, read every row).
       const email = normaliseEmail(s);
-      if (email) or.push({ emailHash: this.crypto.blindIndex(email) });
-      const phone = normalisePhone(s);
-      if (phone) or.push({ phoneHash: this.crypto.blindIndex(phone) });
-      and.push({ OR: or });
+      const phone = email ? null : normalisePhone(s);
+      if (email || phone) {
+        const field = email ? 'emailHash' : 'phoneHash';
+        const h = this.crypto.blindIndex((email ?? phone)!);
+        const viaContacts = await this.prisma.contact.findMany({ where: { [field]: h }, select: { companyId: true }, take: 1000 });
+        and.push({ OR: [{ [field]: h }, { id: { in: [...new Set(viaContacts.map((c) => c.companyId))] } }] });
+      } else {
+        // Trigram indexes serve these substring matches (migration 20261220100000_phase6_search).
+        and.push({
+          OR: [
+            { name: { contains: s, mode: 'insensitive' } },
+            { domain: { contains: s.toLowerCase() } },
+            { city: { contains: s, mode: 'insensitive' } },
+          ],
+        });
+      }
     }
     return and.length ? { AND: and } : {};
   }
@@ -85,20 +118,30 @@ export class LeadsService {
     return [{ collectedAt: dir }, { id: 'asc' }];
   }
 
+  /**
+   * One page of leads. Deep OFFSET pages are slow at a million rows, so paging stops at
+   * LIST_COUNT_CAP and the total shown stops there too (P6): past that, filters narrow the list.
+   */
   async list(user: AuthUser, q: ListLeadsQuery): Promise<Paginated<LeadListItem>> {
-    const where: Prisma.CompanyWhereInput = { AND: [await this.scope(user), this.buildWhere(q)] };
-    const [total, rows] = await Promise.all([
-      this.prisma.company.count({ where }),
-      this.prisma.company.findMany({ where, include, orderBy: this.orderBy(q), skip: (q.page - 1) * q.pageSize, take: q.pageSize }),
+    const where: Prisma.CompanyWhereInput = { AND: [await this.scope(user), await this.buildWhere(q)] };
+    const skip = (q.page - 1) * q.pageSize;
+    if (skip >= LIST_COUNT_CAP) throw new BadRequestException({ code: 'PAGE_TOO_DEEP', message: `Only the first ${LIST_COUNT_CAP.toLocaleString('en')} leads can be paged through; use the filters to narrow the list` });
+    const [counted, rows] = await Promise.all([
+      this.countLeads(where),
+      this.prisma.company.findMany({ where, include, orderBy: this.orderBy(q), skip, take: q.pageSize }),
     ]);
-    return { items: rows.map((r) => this.toListItem(r)), total, page: q.page, pageSize: q.pageSize };
+    const totalCapped = counted > LIST_COUNT_CAP;
+    return { items: rows.map((r) => this.toListItem(r)), total: Math.min(counted, LIST_COUNT_CAP), totalCapped, page: q.page, pageSize: q.pageSize };
   }
 
-  /** Up to `limit` rows for export, in list order. */
-  async listAll(user: AuthUser, q: Omit<ListLeadsQuery, 'page' | 'pageSize'>, limit: number): Promise<LeadListItem[]> {
-    const where: Prisma.CompanyWhereInput = { AND: [await this.scope(user), this.buildWhere(q)] };
-    const rows = await this.prisma.company.findMany({ where, include, orderBy: this.orderBy(q), take: limit });
-    return rows.map((r) => this.toListItem(r));
+  /** Up to `limit` rows for export, in list order, a page at a time so memory stays flat. */
+  async *exportPages(user: AuthUser, q: Omit<ListLeadsQuery, 'page' | 'pageSize'>, limit: number, pageSize = 2_000): AsyncGenerator<LeadListItem[]> {
+    const where: Prisma.CompanyWhereInput = { AND: [await this.scope(user), await this.buildWhere(q)] };
+    for (let skip = 0; skip < limit; skip += pageSize) {
+      const rows = await this.prisma.company.findMany({ where, include, orderBy: this.orderBy(q), skip, take: Math.min(pageSize, limit - skip) });
+      if (rows.length) yield rows.map((r) => this.toListItem(r));
+      if (rows.length < pageSize) return;
+    }
   }
 
   async get(user: AuthUser, id: string): Promise<LeadDetail> {

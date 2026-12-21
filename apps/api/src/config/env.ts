@@ -45,6 +45,8 @@ export const envSchema = z.object({
   LOG_PRETTY: bool.default(false),
   /** Per-IP attempts per minute on credential endpoints. Raise only for automated test runs. */
   AUTH_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).default(5),
+  // Requests per minute per IP for everything else (webhooks and tracking links are exempt).
+  RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).default(300),
   /** Shared secret for service-to-service calls (API ↔ extractor ↔ agents). */
   INTERNAL_SERVICE_TOKEN: z.string().min(32),
   EXTRACTOR_URL: z.url().default('http://localhost:8001'),
@@ -58,6 +60,12 @@ export const envSchema = z.object({
   TRACKING_SECRET: z.string().min(32),
   /** Runs the send queues, the campaign dispatcher and event retries in this process. */
   RUN_WORKERS: bool.default(true),
+  /**
+   * How a stored webhook event is applied: in the request ('inline', simple, used by tests and
+   * single-process dev) or by the worker ('queue', for deployments: the webhook answers once the
+   * event is stored, P6).
+   */
+  WEBHOOK_APPLY: z.enum(['inline', 'queue']).default('inline'),
   AGENTS_URL: z.url().default('http://localhost:8002'),
   EMAIL_PROVIDER: z.enum(['smtp', 'ses', 'mock']).default('smtp'),
   SMTP_HOST: z.string().default('localhost'),
@@ -85,6 +93,16 @@ export const envSchema = z.object({
   /** Signs Meta webhooks (X-Hub-Signature-256). Also signs the dev simulator's payloads. */
   META_APP_SECRET: z.string().min(16).default('dev-meta-app-secret-change-me'),
   META_VERIFY_TOKEN: z.string().min(8).default('dev-verify-token'),
+
+  // ── Phase 6: monitoring ───────────────────────────────────────────────────
+  /** Serves Prometheus metrics on this port (inside the network only, never via the load balancer). 0 = off. */
+  METRICS_PORT: z.coerce.number().int().min(0).max(65535).default(0),
+  /** Sentry error reporting; empty = off. Request bodies, headers, cookies and user details are never sent. */
+  SENTRY_DSN: z.string().default(''),
+  /** dev | staging | production: tags errors and traces. */
+  DEPLOY_ENV: z.string().default('dev'),
+  /** Tracing turns on when OTEL_EXPORTER_OTLP_ENDPOINT is set (read by the OpenTelemetry SDK). */
+  OTEL_EXPORTER_OTLP_ENDPOINT: z.string().default(''),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -107,6 +125,7 @@ export function getEnv(): Env {
       break;
     }
   }
+  composeDatabaseUrl(process.env);
   const parsed = envSchema.safeParse(process.env);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `  ${i.path.join('.')}: ${i.message}`).join('\n');
@@ -123,6 +142,18 @@ export function getEnv(): Env {
   }
   cached = parsed.data;
   return cached;
+}
+
+/**
+ * On AWS the database password is managed by RDS in Secrets Manager (it never passes through
+ * Terraform), and ECS injects its parts: DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD.
+ * This builds DATABASE_URL from them when it isn't set. TLS to RDS is required.
+ */
+export function composeDatabaseUrl(e: NodeJS.ProcessEnv): void {
+  if (e.DATABASE_URL || !e.DB_HOST || !e.DB_PASSWORD) return;
+  const user = encodeURIComponent(e.DB_USER ?? 'leadpilot');
+  const pass = encodeURIComponent(e.DB_PASSWORD);
+  e.DATABASE_URL = `postgresql://${user}:${pass}@${e.DB_HOST}:${e.DB_PORT ?? '5432'}/${e.DB_NAME ?? 'leadpilot'}?schema=public&sslmode=require`;
 }
 
 /** Test helper. */

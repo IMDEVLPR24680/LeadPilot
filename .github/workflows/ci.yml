@@ -80,6 +80,12 @@ jobs:
       - run: pnpm --filter @leadpilot/api test:e2e
         # Sends go to the in-memory mock providers; the tests drive the queue themselves.
         env: { EMAIL_PROVIDER: mock, WHATSAPP_PROVIDER: mock, RUN_WORKERS: "false" }
+      - name: OpenAPI spec is up to date
+        # docs/openapi.json is generated from the controllers; regenerate it with openapi:export.
+        run: |
+          pnpm --filter @leadpilot/api build
+          pnpm --filter @leadpilot/api openapi:export
+          git diff --exit-code -- docs/openapi.json
 
   web-e2e:
     name: Web e2e (Playwright, full stack)
@@ -158,6 +164,29 @@ jobs:
           done
       - uses: gitleaks/gitleaks-action@v2
         env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+
+  infra:
+    name: Terraform, workflows and scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: "~1.14.0", terraform_wrapper: false }
+      - run: terraform fmt -check -recursive infra/terraform
+      - name: terraform validate
+        # No backend and no AWS credentials: this checks the configuration only.
+        run: |
+          for d in bootstrap envs/staging envs/production; do
+            terraform -chdir="infra/terraform/$d" init -backend=false -input=false >/dev/null
+            terraform -chdir="infra/terraform/$d" validate
+          done
+      - name: Checkov (infrastructure security scan)
+        run: |
+          pipx install checkov==3.2.*
+          checkov --directory infra/terraform --config-file infra/terraform/.checkov.yaml
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
+      - run: shellcheck infra/docker/*.sh infra/scripts/*.sh
 
   docker:
     name: Build images + Trivy

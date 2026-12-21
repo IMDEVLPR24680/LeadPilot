@@ -267,7 +267,8 @@ export function LeadsTable({ mode }: { mode: 'all' | 'review' }) {
         {leads.data ? (
           <div className="flex items-center justify-between border-t px-4 py-2 text-sm text-muted-foreground">
             <span>
-              {leads.data.total} lead{leads.data.total === 1 ? '' : 's'} · page {page} of {totalPages}
+              {leads.data.totalCapped ? `${leads.data.total.toLocaleString()}+ leads` : `${leads.data.total.toLocaleString()} lead${leads.data.total === 1 ? '' : 's'}`} · page {page} of {totalPages}
+              {leads.data.totalCapped ? ' · filter to see past the first 10,000' : null}
             </span>
             <div className="flex gap-2">
               <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>

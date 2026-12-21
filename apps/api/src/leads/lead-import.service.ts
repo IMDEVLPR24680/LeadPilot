@@ -3,9 +3,11 @@ import { PrismaClient } from '@prisma/client';
 import { IMPORT_COLUMNS, type ImportResult } from '@leadpilot/shared';
 import { parse } from 'csv-parse/sync';
 import { stringify } from 'csv-stringify/sync';
+import { Readable } from 'node:stream';
 import type { z } from 'zod';
 import type { importLeadsSchema, LeadListItem } from '@leadpilot/shared';
 import { AuditService } from '../audit/audit.service';
+import { RequestContext } from '../common/context/request-context';
 import { FieldCrypto } from '../common/crypto/field-crypto';
 import { BASE_PRISMA, PRISMA } from '../prisma/prisma.module';
 import type { AppPrismaClient } from '../prisma/prisma.extension';
@@ -159,10 +161,11 @@ export class LeadImportService {
     return result;
   }
 
-  async exportCsv(rows: LeadListItem[]): Promise<string> {
-    await this.audit.record({ action: 'lead.export', entity: 'Company', after: { count: rows.length } });
-    return stringify(
-      rows.map((r) => [
+  /** Streams the CSV a page at a time; the audit row records how many leads left. */
+  exportCsv(pages: AsyncIterable<LeadListItem[]>): Readable {
+    const toCsv = (rows: LeadListItem[], header: boolean) =>
+      stringify(
+        rows.map((r) => [
         r.name,
         r.website,
         r.email,
@@ -174,9 +177,23 @@ export class LeadImportService {
         r.status,
         r.source?.name ?? '',
         r.collectedAt,
-      ].map((v) => safeCell(v))),
-      { header: true, columns: ['name', 'website', 'email', 'phone', 'city', 'country', 'industry', 'confidence', 'status', 'source', 'collected_at'] },
-    );
+        ].map((v) => safeCell(v))),
+        { header, columns: ['name', 'website', 'email', 'phone', 'city', 'country', 'industry', 'confidence', 'status', 'source', 'collected_at'] },
+      );
+    const audit = this.audit;
+    // The stream is read after the handler returns: keep the request's actor for the audit row.
+    const ctx = RequestContext.get();
+    async function* lines(): AsyncGenerator<string> {
+      let count = 0;
+      for await (const rows of pages) {
+        yield toCsv(rows, count === 0);
+        count += rows.length;
+      }
+      if (count === 0) yield toCsv([], true);
+      const record = () => audit.record({ action: 'lead.export', entity: 'Company', after: { count } });
+      await (ctx ? RequestContext.run(ctx, record) : record());
+    }
+    return Readable.from(lines());
   }
 
   /** The industry slugs, for the import help text. */

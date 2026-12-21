@@ -1,6 +1,6 @@
 # LeadPilot architecture
 
-Status: Phase 2 (Extraction + lead database). Boxes marked *P3+* exist as stubs or placeholders.
+Status: all six phases built. The AWS deployment is in [deployment.md](deployment.md), monitoring in [monitoring.md](monitoring.md).
 
 ## System overview
 
@@ -114,9 +114,9 @@ flowchart LR
   EV -->|inbound| CONV[conversations, 24h window]
 ```
 
-- Recipients are fixed at launch (one per company), with a per-recipient tracking token.
+- Recipients are fixed at launch (one per company), with a per-recipient tracking token. Audiences over 5,000 companies are built by the worker while the campaign is *launching* (P6), so the request stays well under the load balancer's 60 s.
 - The dispatcher runs under a Redis lock, so several workers don't double-send; each recipient is claimed with a conditional update before it is queued.
-- Provider events are stored before they are applied; failures are retried by the worker and admins are told after five tries.
+- Provider events are stored before they are applied; failures are retried by the worker and admins are told after five tries. With `WEBHOOK_APPLY=queue` (staging and production) the request only stores the event and the worker applies it from the `provider-events` queue; the dispatcher picks up any event left unapplied after 15 minutes.
 - See [whatsapp-integration.md](whatsapp-integration.md) for the WhatsApp flow and [cost-model.md](cost-model.md) for costs.
 
 ## CRO agent and CRM (Phase 4)
@@ -160,6 +160,22 @@ flowchart LR
 - Rules are `conditions → actions` with event or time triggers; runs are deduplicated per rule and key, retried with exponential backoff, and kept as dead letters after 5 failures. See [automation.md](automation.md).
 - Automated messages reuse the Phase 3 send path and add their own limits: 1 per contact per 24 h, 3 unanswered follow-ups, send hours, shared caps, WhatsApp opt-in only.
 - Analytics counts live in the business time zone (app setting, default Asia/Karachi). See [analytics.md](analytics.md).
+
+## Production on AWS (Phase 6)
+
+The full diagram and sizes are in [deployment.md](deployment.md#what-it-builds). In short:
+CloudFront and AWS WAF → a VPC origin → an internal load balancer → ECS Fargate tasks (web, api,
+api-worker, extractor, extractor-worker, agents) in private subnets, with RDS PostgreSQL 17 and
+ElastiCache Redis. Each task has an OpenTelemetry collector beside it that sends metrics to
+Amazon Managed Prometheus and traces to X-Ray.
+
+Running several copies of each service is safe:
+
+- Rate limits, the dispatcher, the scheduler and the campaign builder use Redis (locks and
+  shared counters), so only one copy does each periodic job at a time.
+- Runs, sends and events are claimed with conditional updates or unique keys, so two copies
+  can't act on the same one (the load test ran two schedulers at once without a duplicate).
+- The audit log is partitioned by month; whole expired months are dropped.
 
 ## Request path (Phase 1)
 
@@ -208,3 +224,7 @@ sequenceDiagram
 | Places for discovery only, websites for data (P2) | Google's terms allow storing only the place ID. What a company publishes on its own website is a clearer lawful basis for B2B outreach. |
 | Extractor writes through the API, not the database | One place for dedupe, encryption, audit and validation. The extractor holds no database credentials. |
 | One subprocess per job | Twisted's reactor can't restart in a process; a subprocess also isolates crashes and memory. |
+| Terraform, one AWS account, eu-west-1 (P6) | Plain, reviewable infrastructure; Ireland is close to the target markets and has every service needed. Staging and production are separate stacks. |
+| Internal load balancer behind a CloudFront VPC origin (P6) | Nothing in the VPC is public; WAF and TLS sit at the edge. |
+| Webhooks stored in the request, applied by the worker (P6) | Keeps webhook responses fast under bursts; nothing is lost because the event is stored first. |
+| Large launches built by the worker (P6) | A 145k-recipient list takes about 100 s to build; requests must finish within 60 s. |

@@ -10,6 +10,7 @@ import { ConversationsService } from './conversations.service';
 import { CroQueue } from './cro.queue';
 import { DevController } from './dev.controller';
 import { DispatcherService } from './dispatcher.service';
+import { EventsQueue } from './events.queue';
 import { EventsService } from './events.service';
 import {
   CampaignsController,
@@ -54,6 +55,7 @@ const env = getEnv();
     { provide: SNS_VERIFIER, useFactory: () => new SnsVerifier() },
     SendQueue,
     CroQueue,
+    EventsQueue,
     SuppressionService,
     ChannelsService,
     ComposerService,

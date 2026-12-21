@@ -1,0 +1,13 @@
+# Copy to terraform.tfvars (git-ignored) and fill in.
+ecr_registry = "123456789012.dkr.ecr.eu-west-1.amazonaws.com"
+alert_email  = "alerts@example.com"
+# domain_name     = "app.example.com"   # required for production
+# route53_zone_id = "Z0123456789ABCDEFGHIJ"
+# sentry_dsn      = ""
+# dry_run         = true                # false only after "go live"
+# At go-live (docs/deployment.md §6), real providers instead of the mocks:
+# extra_env = {
+#   node      = { WHATSAPP_PROVIDER = "meta", META_WABA_ID = "..." }
+#   agents    = { LLM_PROVIDER = "anthropic" }
+#   extractor = { PLACES_MODE = "live" }   # also used by extractor-worker
+# }

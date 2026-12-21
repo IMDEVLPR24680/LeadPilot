@@ -1,0 +1,80 @@
+# Prometheus alert rules (P6 plan §4), loaded into Amazon Managed Service for Prometheus
+# by infra/terraform (aws_prometheus_rule_group_namespace). Alertmanager sends them to the
+# alerts SNS topic, which emails the admin. Thresholds match docs/monitoring.md.
+groups:
+  - name: leadpilot-api
+    rules:
+      - alert: ApiErrorRateHigh
+        expr: |
+          sum(rate(lp_http_request_duration_seconds_count{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(lp_http_request_duration_seconds_count[5m])), 1e-9) > 0.01
+        for: 10m
+        labels: { severity: page }
+        annotations:
+          summary: "API 5xx rate above 1% for 10 minutes"
+          runbook: "docs/runbook.md#api-errors"
+      - alert: ApiLatencyHigh
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(lp_http_request_duration_seconds_bucket{service!~".+"}[5m]))) > 0.8
+        for: 15m
+        labels: { severity: warn }
+        annotations:
+          summary: "API p95 latency above 800 ms for 15 minutes"
+          runbook: "docs/runbook.md#slow-api"
+  - name: leadpilot-queues
+    rules:
+      - alert: QueueBackingUp
+        expr: max by (queue) (lp_queue_oldest_waiting_seconds) > 600
+        for: 10m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.queue }} queue: oldest waiting job is over 10 minutes old"
+          runbook: "docs/runbook.md#queue-backing-up"
+      - alert: QueueJobsFailing
+        expr: increase(lp_queue_jobs{state="failed"}[1h]) > 20
+        labels: { severity: warn }
+        annotations:
+          summary: "{{ $labels.queue }} queue: more than 20 jobs failed in the last hour"
+          runbook: "docs/runbook.md#queue-backing-up"
+  - name: leadpilot-outreach
+    rules:
+      - alert: CampaignAutoPaused
+        expr: lp_campaigns_auto_paused > 0
+        labels: { severity: warn }
+        annotations:
+          summary: "A campaign paused itself (bounce, complaint or WhatsApp quality guard)"
+          runbook: "docs/runbook.md#a-campaign-paused-itself"
+      - alert: WhatsAppQualityDropped
+        expr: lp_wa_numbers_not_green > 0
+        labels: { severity: page }
+        annotations:
+          summary: "A WhatsApp number is YELLOW/RED or flagged"
+          runbook: "docs/runbook.md#a-campaign-paused-itself"
+      - alert: AutomationDeadLetters
+        expr: lp_automation_dead_runs > 0
+        for: 5m
+        labels: { severity: warn }
+        annotations:
+          summary: "Automation runs ran out of retries: see Automation → Run log"
+          runbook: "docs/runbook.md#automation"
+      - alert: CroBudgetReached
+        expr: lp_cro_cost_today_usd >= on() group_left() (lp_cro_daily_budget_usd or vector(5))
+        labels: { severity: warn }
+        annotations:
+          summary: "The CRO agent reached today's model budget; conversations wait for staff"
+          runbook: "docs/runbook.md#cro-agent"
+      - alert: ExtractionFailing
+        expr: lp_extraction_jobs_failed_24h > 3
+        labels: { severity: warn }
+        annotations:
+          summary: "More than 3 extraction jobs failed in 24 hours"
+          runbook: "docs/runbook.md#extraction"
+  - name: leadpilot-services
+    rules:
+      - alert: TargetDown
+        expr: up == 0
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.job }} on {{ $labels.instance }} has not answered metrics scrapes for 5 minutes"
+          runbook: "docs/runbook.md#a-service-is-down"

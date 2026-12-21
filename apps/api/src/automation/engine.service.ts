@@ -5,6 +5,9 @@ import { checkConditions, type ConditionGroup } from '@leadpilot/shared';
 import { AuditService } from '../audit/audit.service';
 import { getEnv } from '../config/env';
 import { bullConnection } from '../messaging/send.queue';
+import { REDIS } from '../redis/redis.module';
+import { withRedisLock } from '../redis/lock';
+import type Redis from 'ioredis';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PRISMA } from '../prisma/prisma.module';
 import type { AppPrismaClient } from '../prisma/prisma.extension';
@@ -16,9 +19,17 @@ import { MAX_DEPTH, NO_RESPONSE_LOOKBACK_DAYS, lastTick, noResponseKey, parseRul
 
 const EVENT_POLL_MS = 5_000;
 const SWEEP_MS = 15 * 60_000;
+/** 'No reply' sweep: conversations read per page, and how long one sweep may work (its lock lasts SWEEP_MS). */
+const SWEEP_BATCH = 1000;
+const SWEEP_BUDGET_MS = 5 * 60_000;
 const TICK_MS = 60_000;
-/** Time rules: at most this many leads per tick (the rest wait for the next tick). */
+/** Time rules: leads read per page, and how long one tick may work before the next continues. */
 const TIME_RULE_BATCH = 500;
+/** Leads whose conditions are checked at the same time when runs are created in bulk. */
+const CONDITION_CONCURRENCY = 16;
+const TIME_RULE_BUDGET_MS = 45_000;
+/** A feeder's lock outlives a slow run (a big sweep) so a second worker can't start it meanwhile. */
+const LOCK_MIN_MS = 10 * 60_000;
 
 /**
  * The rule engine (brief §6.5, plan §2). Three feeders create runs, one per rule and
@@ -37,6 +48,7 @@ export class AutomationEngine implements OnApplicationBootstrap, OnModuleDestroy
 
   constructor(
     @Inject(PRISMA) private readonly prisma: AppPrismaClient,
+    @Inject(REDIS) private readonly redis: Redis,
     private readonly queue: AutomationQueue,
     private readonly actions: AutomationActions,
     private readonly settings: AppSettingsService,
@@ -50,9 +62,9 @@ export class AutomationEngine implements OnApplicationBootstrap, OnModuleDestroy
     this.worker.on('failed', (job, err) => {
       if (job && job.attemptsMade >= (job.opts.attempts ?? AUTOMATION_JOB_OPTIONS.attempts ?? 1)) void this.deadLetter(job.data.runId, err.message);
     });
-    this.every(EVENT_POLL_MS, () => this.processEvents());
-    this.every(SWEEP_MS, () => this.sweepNoResponse());
-    this.every(TICK_MS, () => this.tickTimeRules());
+    this.every('events', EVENT_POLL_MS, () => this.processEvents());
+    this.every('no-response', SWEEP_MS, () => this.sweepNoResponse());
+    this.every('time-rules', TICK_MS, () => this.tickTimeRules());
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -60,13 +72,13 @@ export class AutomationEngine implements OnApplicationBootstrap, OnModuleDestroy
     await this.worker?.close().catch(() => undefined);
   }
 
-  private every(ms: number, fn: () => Promise<unknown>): void {
-    const name = fn.toString();
+  /** Runs a feeder every `ms`; a Redis lock keeps it to one worker at a time across instances. */
+  private every(name: string, ms: number, fn: () => Promise<unknown>): void {
     this.timers.push(
       setInterval(() => {
         if (this.busy.has(name)) return;
         this.busy.add(name);
-        fn()
+        withRedisLock(this.redis, `lp:lock:automation:${name}`, Math.max(ms, LOCK_MIN_MS), fn)
           .catch((err: Error) => this.logger.error(`Automation feeder failed: ${err.message}`))
           .finally(() => this.busy.delete(name));
       }, ms),
@@ -100,8 +112,9 @@ export class AutomationEngine implements OnApplicationBootstrap, OnModuleDestroy
   }
 
   /** "No reply for X days": fires once per conversation per message we sent (plan §2.1). */
-  async sweepNoResponse(now = new Date()): Promise<number> {
+  async sweepNoResponse(now = new Date(), budgetMs = SWEEP_BUDGET_MS): Promise<number> {
     if ((await this.settings.get()).automationPaused) return 0;
+    const deadline = Date.now() + budgetMs;
     let created = 0;
     for (const row of await this.activeRules('event')) {
       const parsed = parseRule(row);
@@ -109,52 +122,86 @@ export class AutomationEngine implements OnApplicationBootstrap, OnModuleDestroy
       const days = parsed.trigger.days ?? 3;
       const until = new Date(now.getTime() - days * 86_400_000);
       const from = new Date(until.getTime() - NO_RESPONSE_LOOKBACK_DAYS * 86_400_000);
-      const conversations = await this.prisma.conversation.findMany({
-        where: {
-          lastOutboundAt: { lte: until, gte: from },
-          status: { notIn: ['opted_out', 'closed'] },
-          ...(parsed.trigger.channel ? { channel: parsed.trigger.channel } : {}),
-          OR: [{ lastInboundAt: null }, { lastInboundAt: { lt: this.prisma.conversation.fields.lastOutboundAt } }],
-        },
-        select: { id: true, contactId: true, campaignId: true, lastOutboundAt: true },
-        take: 1000,
-      });
-      for (const c of conversations) {
-        const run = await this.createRun(row.id, noResponseKey(c.id, c.lastOutboundAt!), { contactId: c.contactId, conversationId: c.id, campaignId: c.campaignId }, { conditions: parsed.conditions });
-        if (run) created++;
+      // Every due conversation, a page at a time (P6: previously the same first 1,000 every sweep).
+      let after: string | undefined;
+      for (;;) {
+        const page = await this.prisma.conversation.findMany({
+          where: {
+            lastOutboundAt: { lte: until, gte: from },
+            status: { notIn: ['opted_out', 'closed'] },
+            ...(parsed.trigger.channel ? { channel: parsed.trigger.channel } : {}),
+            OR: [{ lastInboundAt: null }, { lastInboundAt: { lt: this.prisma.conversation.fields.lastOutboundAt } }],
+            ...(after ? { id: { gt: after } } : {}),
+          },
+          select: { id: true, contactId: true, campaignId: true, lastOutboundAt: true },
+          orderBy: { id: 'asc' },
+          take: SWEEP_BATCH,
+        });
+        if (!page.length) break;
+        // Conversations already handled for this silence are skipped with one lookup per page.
+        const keys = page.map((c) => noResponseKey(c.id, c.lastOutboundAt!));
+        const handled = new Set(
+          (await this.prisma.automationRun.findMany({ where: { ruleId: row.id, dedupeKey: { in: keys } }, select: { dedupeKey: true } })).map((r) => r.dedupeKey),
+        );
+        const due = page
+          .map((c) => ({ key: noResponseKey(c.id, c.lastOutboundAt!), refs: { contactId: c.contactId, conversationId: c.id, campaignId: c.campaignId } }))
+          .filter((c) => !handled.has(c.key));
+        created += await this.createRuns(row.id, due, parsed.conditions);
+        after = page.at(-1)!.id;
+        // Past the budget, the next sweep starts over; handled conversations then cost only the lookup.
+        if (page.length < SWEEP_BATCH || Date.now() > deadline) break;
       }
     }
     return created;
   }
 
   /** Time rules: when the cron has ticked since the last check, one run per matching lead. */
-  async tickTimeRules(now = new Date()): Promise<number> {
+  /**
+   * Time rules. A fire covers every matching lead: the rule keeps the tick it is working
+   * through and the last company id reached, and each tick continues from there for up to
+   * `budgetMs` (P6; previously at most 500 leads per fire). A newer fire waits until the
+   * current one is finished; fires missed meanwhile are skipped, not replayed.
+   */
+  async tickTimeRules(now = new Date(), budgetMs = TIME_RULE_BUDGET_MS): Promise<number> {
     const app = await this.settings.get();
     if (app.automationPaused) return 0;
+    const deadline = Date.now() + budgetMs;
     let created = 0;
     for (const row of await this.activeRules('time')) {
       const parsed = parseRule(row);
       if (!parsed || parsed.trigger.type !== 'time') continue;
-      let tick: Date;
-      try {
-        tick = lastTick(parsed.trigger.cron, app.timeZone, now);
-      } catch {
-        continue;
+      let tick = row.pendingTick;
+      let cursor = row.pendingCursor;
+      if (!tick) {
+        try {
+          tick = lastTick(parsed.trigger.cron, app.timeZone, now);
+        } catch {
+          continue;
+        }
+        // Switching a rule on doesn't replay ticks from before it was on.
+        const since = row.lastFiredAt ?? row.updatedAt;
+        if (tick <= since) continue;
+        cursor = null;
+        await this.prisma.automationRule.update({ where: { id: row.id }, data: { lastFiredAt: tick, pendingTick: tick, pendingCursor: null } });
       }
-      // Switching a rule on doesn't replay ticks from before it was on.
-      const since = row.lastFiredAt ?? row.updatedAt;
-      if (tick <= since) continue;
-      await this.prisma.automationRule.update({ where: { id: row.id }, data: { lastFiredAt: tick } });
-      const companies = await this.prisma.company.findMany({
-        where: { ...prefilter(parsed.conditions), status: { not: 'do_not_contact' } },
-        select: { id: true },
-        orderBy: { createdAt: 'desc' },
-        take: TIME_RULE_BATCH,
-      });
-      for (const c of companies) {
-        const run = await this.createRun(row.id, `${tick.toISOString()}:${c.id}`, { companyId: c.id }, { conditions: parsed.conditions });
-        if (run) created++;
+      while (Date.now() < deadline) {
+        const companies = await this.prisma.company.findMany({
+          where: { ...prefilter(parsed.conditions), status: { not: 'do_not_contact' }, ...(cursor ? { id: { gt: cursor } } : {}) },
+          select: { id: true },
+          orderBy: { id: 'asc' },
+          take: TIME_RULE_BATCH,
+        });
+        created += await this.createRuns(
+          row.id,
+          companies.map((c) => ({ key: `${tick.toISOString()}:${c.id}`, refs: { companyId: c.id } })),
+          parsed.conditions,
+        );
+        const done = companies.length < TIME_RULE_BATCH;
+        cursor = done ? null : companies[companies.length - 1]!.id;
+        await this.prisma.automationRule.update({ where: { id: row.id }, data: done ? { pendingTick: null, pendingCursor: null } : { pendingCursor: cursor } });
+        if (done) break;
       }
+      if (Date.now() >= deadline) break;
     }
     return created;
   }
@@ -187,6 +234,41 @@ export class AutomationEngine implements OnApplicationBootstrap, OnModuleDestroy
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') return null;
       throw err;
     }
+  }
+
+  /**
+   * createRun for a page of leads (P6: one at a time reached about 50 a second): conditions are
+   * checked a few at a time, then one INSERT for the page (duplicates skipped) and one queue call.
+   */
+  private async createRuns(ruleId: string, items: { key: string; refs: Partial<Subject> }[], conditions?: ConditionGroup): Promise<number> {
+    let keep = items;
+    if (conditions?.conditions.length) {
+      const ok = new Array<boolean>(items.length).fill(false);
+      for (let i = 0; i < items.length; i += CONDITION_CONCURRENCY) {
+        await Promise.all(
+          items.slice(i, i + CONDITION_CONCURRENCY).map(async (it, j) => {
+            const loaded = await loadSubject(this.prisma, it.refs);
+            ok[i + j] = !!loaded && checkConditions(conditions, loaded.facts);
+          }),
+        );
+      }
+      keep = items.filter((_, i) => ok[i]);
+    }
+    if (!keep.length) return 0;
+    const rows = await this.prisma.automationRun.createManyAndReturn({
+      data: keep.map((it) => ({
+        ruleId,
+        dedupeKey: it.key,
+        companyId: it.refs.companyId ?? null,
+        contactId: it.refs.contactId ?? null,
+        conversationId: it.refs.conversationId ?? null,
+        campaignId: it.refs.campaignId ?? null,
+      })),
+      skipDuplicates: true,
+      select: { id: true },
+    });
+    await this.queue.addMany(rows.map((r) => r.id));
+    return rows.length;
   }
 
   // ── Worker ───────────────────────────────────────────────────────────────

@@ -7,7 +7,9 @@ import { getEnv } from './config/env';
 import { RequestContext } from './common/context/request-context';
 import { ProblemFilter } from './common/filters/problem.filter';
 import { PrismaModule } from './prisma/prisma.module';
-import { RedisModule } from './redis/redis.module';
+import { REDIS, RedisModule } from './redis/redis.module';
+import { RedisThrottlerStorage } from './redis/throttler-storage';
+import type Redis from 'ioredis';
 import { AuditModule } from './audit/audit.module';
 import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
@@ -24,6 +26,7 @@ import { CroModule } from './cro/cro.module';
 import { OutboxModule } from './automation/outbox';
 import { AutomationModule } from './automation/automation.module';
 import { AnalyticsModule } from './analytics/analytics.module';
+import { MaintenanceModule } from './maintenance/maintenance.module';
 import { HealthController } from './health/health.controller';
 import { AuthGuard } from './rbac/auth.guard';
 import { PermissionsGuard } from './rbac/permissions.guard';
@@ -48,12 +51,16 @@ const env = getEnv();
         autoLogging: { ignore: (req) => req.url?.startsWith('/api/v1/health') ?? false },
       },
     }),
-    // Default: 300 requests / minute / IP. Auth endpoints tighten this.
-    // In-memory store: fine for one API instance; move to Redis storage before scaling out (P6).
-    ThrottlerModule.forRoot({
-      throttlers: [{ ttl: 60_000, limit: 300 }],
-      // e2e suites sign in many times from one IP; account lockout is still tested.
-      skipIf: () => env.NODE_ENV === 'test',
+    // RATE_LIMIT_PER_MINUTE (default 300) requests / minute / IP. Auth endpoints tighten this.
+    // Counters live in Redis, so the limit holds across API instances (P6).
+    ThrottlerModule.forRootAsync({
+      inject: [REDIS],
+      useFactory: (redis: Redis) => ({
+        throttlers: [{ ttl: 60_000, limit: env.RATE_LIMIT_PER_MINUTE }],
+        storage: new RedisThrottlerStorage(redis),
+        // e2e suites sign in many times from one IP; account lockout is still tested.
+        skipIf: () => env.NODE_ENV === 'test',
+      }),
     }),
     PrismaModule,
     RedisModule,
@@ -72,6 +79,7 @@ const env = getEnv();
     OutboxModule,
     AutomationModule,
     AnalyticsModule,
+    MaintenanceModule,
     CrmModule,
     CroModule,
   ],

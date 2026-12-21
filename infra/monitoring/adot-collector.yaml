@@ -1,0 +1,55 @@
+# AWS Distro for OpenTelemetry collector, run as a sidecar in every ECS task
+# (infra/terraform/modules/service). It:
+#  - scrapes the app's Prometheus endpoint on localhost and remote-writes to Amazon
+#    Managed Service for Prometheus (SigV4, the task role);
+#  - receives the app's OTLP traces on localhost:4318 and sends them to AWS X-Ray.
+# Terraform passes it as AOT_CONFIG_CONTENT, filling in the placeholders (templatefile).
+extensions:
+  sigv4auth:
+    region: ${AWS_REGION}
+    service: aps
+  health_check: {}
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+  prometheus:
+    config:
+      global:
+        scrape_interval: 30s
+      scrape_configs:
+        - job_name: ${SERVICE_NAME}
+          metrics_path: ${METRICS_PATH}
+          static_configs:
+            - targets: ["127.0.0.1:${METRICS_PORT}"]
+              labels:
+                environment: ${DEPLOY_ENV}
+
+processors:
+  batch: {}
+  resourcedetection:
+    detectors: [env, ecs]
+
+exporters:
+  prometheusremotewrite:
+    endpoint: ${AMP_REMOTE_WRITE_URL}
+    auth:
+      authenticator: sigv4auth
+    resource_to_telemetry_conversion:
+      enabled: true
+  awsxray:
+    region: ${AWS_REGION}
+
+service:
+  extensions: [sigv4auth, health_check]
+  pipelines:
+    metrics:
+      receivers: [prometheus]
+      processors: [resourcedetection, batch]
+      exporters: [prometheusremotewrite]
+    traces:
+      receivers: [otlp]
+      processors: [resourcedetection, batch]
+      exporters: [awsxray]

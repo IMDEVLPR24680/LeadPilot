@@ -1,7 +1,9 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import { Worker } from 'bullmq';
 import { Prisma, type ProviderEvent } from '@prisma/client';
 import { isOptOutMessage } from '@leadpilot/shared';
 import { AuditService } from '../audit/audit.service';
+import { getEnv } from '../config/env';
 import { FieldCrypto } from '../common/crypto/field-crypto';
 import { NotificationsService } from '../notifications/notifications.service';
 import { dedupeHash, normaliseName } from '../leads/lead-normalise';
@@ -14,10 +16,13 @@ import { CroQueue } from './cro.queue';
 import { AutomationOutbox } from '../automation/outbox';
 import type { EmailEvent } from './providers/email.provider';
 import type { WaEvent } from './providers/whatsapp.provider';
-import { SendQueue } from './send.queue';
+import { EVENTS_QUEUE, EventsQueue, type EventJob } from './events.queue';
+import { SendQueue, bullConnection } from './send.queue';
 import { SuppressionService } from './suppression.service';
 
 const MAX_ATTEMPTS = 5;
+/** Queue mode: an event never tried is the worker's for this long before the dispatcher's retry takes it. */
+const QUEUED_GRACE_MS = 15 * 60_000;
 const WA_STATUS_RANK: Record<string, number> = { queued: 0, sent: 1, delivered: 2, read: 3 };
 /** Meta codes meaning the number can't receive WhatsApp messages. */
 const UNREACHABLE_CODES = new Set([131026]);
@@ -26,11 +31,13 @@ type StoredEvent = { provider: string; eventId: string; type: string; providerMs
 
 /**
  * Provider events: each is stored once (provider + event id, so webhook retries are
- * ignored), then applied. Failed applications are retried by the dispatcher.
+ * ignored), then applied, in the request or by the worker (WEBHOOK_APPLY). Failed
+ * applications are retried by the dispatcher.
  */
 @Injectable()
-export class EventsService {
+export class EventsService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(EventsService.name);
+  private worker?: Worker<EventJob>;
 
   constructor(
     @Inject(PRISMA) private readonly prisma: AppPrismaClient,
@@ -44,7 +51,24 @@ export class EventsService {
     private readonly queue: SendQueue,
     private readonly cro: CroQueue,
     private readonly outbox: AutomationOutbox,
+    private readonly eventsQueue: EventsQueue,
   ) {}
+
+  onApplicationBootstrap(): void {
+    if (!getEnv().RUN_WORKERS) return;
+    this.worker = new Worker<EventJob>(
+      EVENTS_QUEUE,
+      async (job) => {
+        const row = await this.prisma.providerEvent.findUnique({ where: { id: job.data.eventId } });
+        if (row && !row.processedAt) await this.apply(row);
+      },
+      { connection: bullConnection(), concurrency: 8 },
+    );
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    await this.worker?.close().catch(() => undefined);
+  }
 
   async ingestEmail(provider: string, events: EmailEvent[]): Promise<{ stored: number; duplicates: number }> {
     return this.ingest(
@@ -82,7 +106,12 @@ export class EventsService {
         throw err;
       }
       stored++;
-      await this.apply(row);
+      if (getEnv().WEBHOOK_APPLY === 'queue') {
+        // If this fails the event is still stored; the dispatcher's retry applies it later.
+        await this.eventsQueue.add(row.id).catch((err: Error) => this.logger.warn(`Event ${row.eventId} not queued: ${err.message}`));
+      } else {
+        await this.apply(row);
+      }
     }
     return { stored, duplicates };
   }
@@ -103,7 +132,16 @@ export class EventsService {
   /** Retries events that failed (dispatcher). Gives up after 5 attempts and tells admins. */
   async retryFailed(): Promise<number> {
     const rows = await this.prisma.providerEvent.findMany({
-      where: { processedAt: null, attempts: { lt: MAX_ATTEMPTS }, createdAt: { lt: new Date(Date.now() - 60_000) } },
+      where: {
+        processedAt: null,
+        attempts: { lt: MAX_ATTEMPTS },
+        OR: [
+          // Failed at least once: retry after a minute.
+          { attempts: { gt: 0 }, createdAt: { lt: new Date(Date.now() - 60_000) } },
+          // Never tried (lost before or during the apply): wait for the queue first in queue mode.
+          { attempts: 0, createdAt: { lt: new Date(Date.now() - (getEnv().WEBHOOK_APPLY === 'queue' ? QUEUED_GRACE_MS : 60_000)) } },
+        ],
+      },
       take: 50,
       orderBy: { createdAt: 'asc' },
     });

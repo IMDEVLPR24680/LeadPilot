@@ -5,6 +5,7 @@ import { AuditService } from '../audit/audit.service';
 import { FieldCrypto } from '../common/crypto/field-crypto';
 import { PRISMA } from '../prisma/prisma.module';
 import type { AppPrismaClient } from '../prisma/prisma.extension';
+import { eraseContacts } from './erasure';
 import { normaliseEmail, normalisePhone } from './lead-normalise';
 
 /**
@@ -68,33 +69,28 @@ export class PrivacyService {
   }
 
   /**
-   * Erasure: deletes contact records, clears the person's email or phone from
-   * company records, and adds them to the suppression list so no channel ever
-   * contacts them again (the hash holds no readable data).
+   * Erasure: deletes the person's contact records with their conversations, messages, CRM
+   * leads and campaign recipient rows (eraseContacts), clears their email or phone from company
+   * records, and adds them to the suppression list so no channel ever contacts them again (the
+   * hash holds no readable data). All or nothing.
    */
   async erase(req: PrivacyRequest) {
     const k = this.keys(req);
     const or = this.match(k);
-    const contacts = await this.prisma.contact.deleteMany({ where: { OR: or as Prisma.ContactWhereInput[] } });
-    let companiesCleared = 0;
-    if (k.emailHash) {
-      companiesCleared += (await this.prisma.company.updateMany({ where: { emailHash: k.emailHash }, data: { email: null, emailHash: null } })).count;
-    }
-    if (k.phoneHash) {
-      companiesCleared += (await this.prisma.company.updateMany({ where: { phoneHash: k.phoneHash }, data: { phoneE164: null, phoneHash: null } })).count;
-    }
     const entries = [
       ...(k.emailHash ? [{ channel: 'email' as const, valueHash: k.emailHash }] : []),
       ...(k.phoneHash ? [{ channel: 'whatsapp' as const, valueHash: k.phoneHash }] : []),
     ];
-    for (const e of entries) {
-      await this.prisma.suppressionEntry.upsert({
-        where: { channel_valueHash: e },
-        create: { ...e, reason: 'dsr_delete' },
-        update: { reason: 'dsr_delete' },
-      });
-    }
-    const result = { contactsDeleted: contacts.count, companiesCleared, suppressed: entries.length };
+    const result = await this.prisma.$transaction(async (tx) => {
+      const erased = await eraseContacts(tx, { OR: or as Prisma.ContactWhereInput[] });
+      let companiesCleared = 0;
+      if (k.emailHash) companiesCleared += (await tx.company.updateMany({ where: { emailHash: k.emailHash }, data: { email: null, emailHash: null } })).count;
+      if (k.phoneHash) companiesCleared += (await tx.company.updateMany({ where: { phoneHash: k.phoneHash }, data: { phoneE164: null, phoneHash: null } })).count;
+      for (const e of entries) {
+        await tx.suppressionEntry.upsert({ where: { channel_valueHash: e }, create: { ...e, reason: 'dsr_delete' }, update: { reason: 'dsr_delete' } });
+      }
+      return { ...erased, companiesCleared, suppressed: entries.length };
+    });
     await this.audit.record({ action: 'privacy.erase', entity: 'DataSubject', after: result });
     return result;
   }

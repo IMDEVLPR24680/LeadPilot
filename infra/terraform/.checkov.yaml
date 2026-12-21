@@ -1,0 +1,53 @@
+# Checkov (infrastructure security scan, run in CI). Each skipped check is a decision,
+# with its reason; anything new fails the build.
+framework: [terraform]
+quiet: true
+skip-path: [.terraform]
+skip-check:
+  # Logs are kept 30 days (staging) / 90 days (production) on purpose: GDPR data
+  # minimisation. The audit log (in the database) is kept 24 months.
+  - CKV_AWS_338
+  # Staging runs single-AZ to save cost; production sets multi_az = true.
+  - CKV_AWS_157
+  - CKV2_AWS_50
+  # Inside the VPC the internal load balancer and targets speak HTTP when there is no
+  # domain yet (staging). With a domain, CloudFront → load balancer is HTTPS (TLS 1.2+);
+  # the target hop stays inside private subnets.
+  - CKV_AWS_2
+  - CKV_AWS_103
+  - CKV2_AWS_20
+  - CKV_AWS_378
+  # The load balancer's only ingress is CloudFront's managed prefix list, not 0.0.0.0/0
+  # (Checkov can't see prefix lists).
+  - CKV_AWS_260
+  - CKV_AWS_25
+  # Without a domain CloudFront uses its default certificate, which can't set a minimum TLS
+  # version; with a domain the minimum is TLSv1.2_2021.
+  - CKV_AWS_174
+  # Redis: TLS in transit and encryption at rest are on; it is reachable only from the
+  # tasks' security group. An AUTH token would have to pass through Terraform state.
+  - CKV_AWS_31
+  # The database uses its RDS-managed password (Secrets Manager), not IAM auth.
+  - CKV_AWS_161
+  # The app secret holds encryption keys that can't rotate automatically without
+  # re-encrypting data (docs/runbook.md "Rotating secrets" covers the manual procedure).
+  - CKV2_AWS_57
+  # Logs and state buckets: no replication, event notifications, access logging or
+  # versioning on the logs bucket; ALB logs only support S3-managed keys.
+  - CKV_AWS_144
+  - CKV2_AWS_62
+  - CKV_AWS_18
+  - CKV_AWS_21
+  - CKV_AWS_145
+  - CKV2_AWS_61
+  # CloudFront: one origin (no failover pair), no geo blocking (outreach to most countries),
+  # no default root object (the app serves /), request logs come from WAF instead.
+  - CKV_AWS_310
+  - CKV_AWS_374
+  - CKV_AWS_305
+  - CKV_AWS_86
+  # The web ACL includes AWSManagedRulesKnownBadInputsRuleSet (Log4j rules included);
+  # Checkov doesn't follow the module's provider alias.
+  - CKV2_AWS_47
+  # Two AZs picked from the region's available list.
+  - CKV_AWS_394

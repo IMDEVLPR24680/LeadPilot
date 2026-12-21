@@ -1,0 +1,47 @@
+name: Staging on/off
+
+# Staging costs mostly while its containers run. "down" stops every service (0 tasks);
+# "up" brings one of each back. The database, Redis and NAT gateway keep running
+# (docs/cost-model.md); stop the database by hand for longer breaks (docs/runbook.md).
+# Scheduled: down every evening at 20:00 Asia/Karachi (15:00 UTC); bring it up when needed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: up or down
+        type: choice
+        options: [up, down]
+  schedule:
+    - cron: "0 15 * * *"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  scale:
+    if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      AWS_REGION: eu-west-1
+      CLUSTER: leadpilot-staging
+      COUNT: ${{ (github.event_name == 'schedule' || inputs.action == 'down') && '0' || '1' }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Scale every service to ${{ env.COUNT }}
+        run: |
+          set -euo pipefail
+          for s in web api api-worker extractor extractor-worker agents; do
+            # web and api have CPU auto-scaling; its floor moves with them.
+            if [ "$s" = web ] || [ "$s" = api ]; then
+              aws application-autoscaling register-scalable-target --service-namespace ecs \
+                --resource-id "service/$CLUSTER/$s" --scalable-dimension ecs:service:DesiredCount \
+                --min-capacity "$COUNT"
+            fi
+            aws ecs update-service --cluster "$CLUSTER" --service "$s" --desired-count "$COUNT" --query 'service.serviceName' --output text
+          done

@@ -13,6 +13,7 @@ import type { WhatsappProvider } from './providers/whatsapp.provider';
 import type { SendJob } from './send.queue';
 import { SuppressionService } from './suppression.service';
 import { EMAIL_PROVIDER, WHATSAPP_PROVIDER } from './tokens';
+import { providerSends } from '../observability/metrics';
 
 const recipientInclude = {
   contact: {
@@ -112,6 +113,7 @@ export class SendService {
         if (!domain) return this.fail(r, 'No sending domain');
         const msg = this.composer.email({ template, vars, settings, domain: domain.domain, to: address, token: r.trackingToken });
         ({ providerMsgId } = await this.email.send(msg));
+        providerSends.inc({ channel: 'email' });
         body = msg.bodyText;
         subject = msg.subject;
       } else {
@@ -121,6 +123,7 @@ export class SendService {
         if (number.status !== 'active') return this.fail(r, `WhatsApp number is ${number.status}`);
         const { params, preview } = this.composer.whatsappParams(template, vars);
         ({ providerMsgId } = await this.whatsapp.sendTemplate({ to: address, phoneNumberId: number.phoneNumberId, templateName: template.waTemplateName, language: template.waLanguage, params }));
+        providerSends.inc({ channel: 'whatsapp' });
         body = preview;
       }
     } catch (err) {
@@ -179,11 +182,13 @@ export class SendService {
           if (contact.waOptInStatus !== 'opted_in') return failMsg('No WhatsApp opt-in');
           const { params, preview } = this.composer.whatsappParams(m.template, this.composer.vars({ contact, company: contact.company }, settings));
           ({ providerMsgId } = await this.whatsapp.sendTemplate({ to: address, phoneNumberId: number.phoneNumberId, templateName: m.template.waTemplateName, language: m.template.waLanguage, params }));
+          providerSends.inc({ channel: 'whatsapp' });
           await this.prisma.message.update({ where: { id: m.id }, data: { body: preview } });
         } else {
           // Free text only inside the 24-hour window (checked again here: the window may have closed while queued).
           if (!windowOpen(c)) return failMsg('The 24-hour window closed before this could be sent');
           ({ providerMsgId } = await this.whatsapp.sendText({ to: address, phoneNumberId: number.phoneNumberId, text: m.body }));
+          providerSends.inc({ channel: 'whatsapp' });
         }
       } else {
         const domain = settings.defaultDomainId ? await this.prisma.sendingDomain.findUnique({ where: { id: settings.defaultDomainId } }) : null;
@@ -203,6 +208,7 @@ export class SendService {
           bodyOverride: m.body,
         });
         ({ providerMsgId } = await this.email.send(msg));
+        providerSends.inc({ channel: 'email' });
       }
     } catch (err) {
       if (err instanceof ProviderError && !err.retryable) return failMsg(err.message);

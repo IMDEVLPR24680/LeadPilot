@@ -6,7 +6,7 @@ import { paginationQuerySchema, uuidSchema } from './schemas';
 export const SEND_CHANNELS = ['email', 'whatsapp'] as const;
 export type SendChannel = (typeof SEND_CHANNELS)[number];
 
-export const CAMPAIGN_STATUSES = ['draft', 'scheduled', 'running', 'paused', 'completed', 'cancelled'] as const;
+export const CAMPAIGN_STATUSES = ['draft', 'launching', 'scheduled', 'running', 'paused', 'completed', 'cancelled'] as const;
 export type CampaignStatusValue = (typeof CAMPAIGN_STATUSES)[number];
 
 export const RECIPIENT_STATUSES = [

@@ -52,7 +52,7 @@ function Campaign() {
   const c = campaign.data;
   const { reload: reloadCampaign } = campaign;
   const { reload: reloadRecipients } = recipients;
-  const live = c?.status === 'running' || c?.status === 'scheduled';
+  const live = c?.status === 'running' || c?.status === 'scheduled' || c?.status === 'launching';
   React.useEffect(() => {
     if (!live) return;
     const t = setInterval(() => {
@@ -108,6 +108,11 @@ function Campaign() {
       {notice ? (
         <Alert variant={notice.kind} className="mb-4">
           {notice.text}
+        </Alert>
+      ) : null}
+      {c.status === 'launching' ? (
+        <Alert className="mb-4" data-testid="campaign-launching">
+          Building the recipient list. Large audiences take a minute or two; sending starts by itself when it is ready.
         </Alert>
       ) : null}
       {c.pausedReason ? (

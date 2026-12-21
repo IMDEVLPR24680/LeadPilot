@@ -3,8 +3,14 @@ import { Prisma } from '@prisma/client';
 import { SERIES_METRICS, type AnalyticsOverview, type AnalyticsQuery, type AnalyticsSeries, type Rate, type SeriesMetric } from '@leadpilot/shared';
 import { AppSettingsService } from '../automation/app-settings.service';
 import { getEnv } from '../config/env';
+import { REDIS } from '../redis/redis.module';
+import { withRedisLock } from '../redis/lock';
+import type Redis from 'ioredis';
 import { PRISMA } from '../prisma/prisma.module';
 import type { AppPrismaClient } from '../prisma/prisma.extension';
+
+/** How long an overview or series is reused before it is computed again. */
+const ANALYTICS_CACHE_SECONDS = 60;
 
 const MAX_DAYS = 366;
 const ROLLUP_MS = 60 * 60_000;
@@ -55,12 +61,15 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
 
   constructor(
     @Inject(PRISMA) private readonly prisma: AppPrismaClient,
+    @Inject(REDIS) private readonly redis: Redis,
     private readonly settings: AppSettingsService,
   ) {}
 
+  private readonly inFlight = new Map<string, Promise<unknown>>();
+
   onApplicationBootstrap(): void {
     if (!getEnv().RUN_WORKERS) return;
-    this.timer = setInterval(() => void this.rollup().catch((err: Error) => this.logger.error(`Metrics roll-up failed: ${err.message}`)), ROLLUP_MS);
+    this.timer = setInterval(() => void withRedisLock(this.redis, 'lp:lock:analytics:rollup', ROLLUP_MS - 60_000, () => this.rollup()).catch((err: Error) => this.logger.error(`Metrics roll-up failed: ${err.message}`)), ROLLUP_MS);
   }
 
   onModuleDestroy(): void {
@@ -75,15 +84,48 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
     return { start: zonedMidnight(q.from, tz), end: zonedMidnight(next, tz), tz };
   }
 
-  async overview(q: AnalyticsQuery): Promise<AnalyticsOverview> {
+  /**
+   * Results are kept for a minute per filter, and identical requests arriving together share
+   * one run (P6: at 1M leads the overview's ~20 scans, two requests a second, exhausted the
+   * connection pool, and the series recomputed today on every request). Tests see live numbers.
+   */
+  private async cached<T>(name: string, q: AnalyticsQuery, compute: () => Promise<T>): Promise<T> {
+    const ttl = getEnv().NODE_ENV === 'test' ? 0 : ANALYTICS_CACHE_SECONDS;
+    if (!ttl) return compute();
+    const key = `lp:analytics:${name}:${JSON.stringify(q)}`;
+    const hit = await this.redis.get(key);
+    if (hit) return JSON.parse(hit) as T;
+    let running = this.inFlight.get(key) as Promise<T> | undefined;
+    if (!running) {
+      running = compute()
+        .then(async (result) => {
+          await this.redis.set(key, JSON.stringify(result), 'EX', ttl);
+          return result;
+        })
+        .finally(() => this.inFlight.delete(key));
+      this.inFlight.set(key, running);
+    }
+    return running;
+  }
+
+  overview(q: AnalyticsQuery): Promise<AnalyticsOverview> {
+    return this.cached('overview', q, () => this.computeOverview(q));
+  }
+
+  /** Distinct companies with a row in `table` (which has contact_id) whose `column` is in [start, end). */
+  private async distinctCompanies(table: Prisma.Sql, column: Prisma.Sql, start: Date, end: Date, industryId?: string): Promise<number> {
+    const rows = await this.prisma.$queryRaw<{ n: bigint }[]>`
+      SELECT COUNT(DISTINCT ct.company_id) AS n
+      FROM ${table} JOIN contacts ct ON ct.id = a.contact_id
+      ${industryId ? Prisma.sql`JOIN companies co ON co.id = ct.company_id AND co.industry_id = ${industryId}::uuid` : Prisma.empty}
+      WHERE ${column} >= ${start} AND ${column} < ${end}`;
+    return Number(rows[0]?.n ?? 0);
+  }
+
+  private async computeOverview(q: AnalyticsQuery): Promise<AnalyticsOverview> {
     const { start, end, tz } = await this.range(q);
     const inRange = { gte: start, lt: end };
     const company: Prisma.CompanyWhereInput = q.industryId ? { industryId: q.industryId } : {};
-    const recipientsBase = (channel: 'email' | 'whatsapp'): Prisma.CampaignRecipientWhereInput => ({
-      sentAt: inRange,
-      campaign: { channel, ...(q.campaignId ? { id: q.campaignId } : {}) },
-      ...(q.industryId ? { contact: { company } } : {}),
-    });
 
     // Extraction
     const jobs = await this.prisma.extractionJob.findMany({ where: { createdAt: inRange }, select: { status: true, statsJson: true } });
@@ -92,34 +134,29 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
     const succeeded = jobs.filter((j) => j.status === 'succeeded').length;
 
     // Email
-    const emailCounts = async (channel: 'email' | 'whatsapp', extra: Prisma.CampaignRecipientWhereInput) => this.prisma.campaignRecipient.count({ where: { ...recipientsBase(channel), ...extra } });
     const show = (ch: 'email' | 'whatsapp') => !q.channel || q.channel === ch;
-    const [eSent, eDelivered, eOpened, eClicked, eReplied, eBounced, eComplained, eUnsub] = show('email')
-      ? await Promise.all([
-          emailCounts('email', {}),
-          emailCounts('email', { deliveredAt: { not: null } }),
-          emailCounts('email', { openedAt: { not: null } }),
-          emailCounts('email', { clickedAt: { not: null } }),
-          emailCounts('email', { repliedAt: { not: null } }),
-          emailCounts('email', { bounced: true }),
-          emailCounts('email', { complained: true }),
-          emailCounts('email', { unsubscribed: true }),
-        ])
-      : [0, 0, 0, 0, 0, 0, 0, 0];
-
-    // WhatsApp
-    const [wSent, wDelivered, wRead, wReplied, wFailed, wOptOut] = show('whatsapp')
-      ? await Promise.all([
-          emailCounts('whatsapp', {}),
-          emailCounts('whatsapp', { deliveredAt: { not: null } }),
-          emailCounts('whatsapp', { readAt: { not: null } }),
-          emailCounts('whatsapp', { repliedAt: { not: null } }),
-          emailCounts('whatsapp', { status: 'failed' }),
-          this.prisma.suppressionEntry.count({ where: { channel: 'whatsapp', reason: 'stop_keyword', createdAt: inRange } }),
-        ])
-      : [0, 0, 0, 0, 0, 0];
-    const channelSettings = await this.prisma.sendingSettings.findUnique({ where: { id: 1 }, select: { defaultWaNumberId: true } });
-    const waNumber = channelSettings?.defaultWaNumberId ? await this.prisma.waNumber.findUnique({ where: { id: channelSettings.defaultWaNumberId }, select: { qualityRating: true } }) : null;
+    // Every delivery outcome for both channels in one pass over the range (P6: thirteen separate
+    // counts, each joining contacts and companies again, took seconds at 1M leads).
+    const outcomeQuery = this.prisma.$queryRaw<
+      { channel: string; sent: bigint; delivered: bigint; opened: bigint; clicked: bigint; replied: bigint; bounced: bigint; complained: bigint; unsubscribed: bigint; read: bigint; failed: bigint }[]
+    >`
+      SELECT c.channel::text AS channel,
+             COUNT(*) AS sent,
+             COUNT(*) FILTER (WHERE r.delivered_at IS NOT NULL) AS delivered,
+             COUNT(*) FILTER (WHERE r.opened_at IS NOT NULL) AS opened,
+             COUNT(*) FILTER (WHERE r.clicked_at IS NOT NULL) AS clicked,
+             COUNT(*) FILTER (WHERE r.replied_at IS NOT NULL) AS replied,
+             COUNT(*) FILTER (WHERE r.bounced) AS bounced,
+             COUNT(*) FILTER (WHERE r.complained) AS complained,
+             COUNT(*) FILTER (WHERE r.unsubscribed) AS unsubscribed,
+             COUNT(*) FILTER (WHERE r.read_at IS NOT NULL) AS read,
+             COUNT(*) FILTER (WHERE r.status = 'failed') AS failed
+      FROM campaign_recipients r
+      JOIN campaigns c ON c.id = r.campaign_id
+      ${q.industryId ? Prisma.sql`JOIN contacts ct ON ct.id = r.contact_id JOIN companies co ON co.id = ct.company_id AND co.industry_id = ${q.industryId}::uuid` : Prisma.empty}
+      WHERE r.sent_at >= ${start} AND r.sent_at < ${end}
+      ${q.campaignId ? Prisma.sql`AND c.id = ${q.campaignId}::uuid` : Prisma.empty}
+      GROUP BY c.channel`;
 
     // CRO
     const convWhere: Prisma.ConversationWhereInput = {
@@ -127,7 +164,7 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
       ...(q.campaignId ? { campaignId: q.campaignId } : {}),
       ...(q.industryId ? { contact: { company } } : {}),
     };
-    const [conversations, engaged, aiReplies, escalated, handovers, qAgg] = await Promise.all([
+    const croQuery = Promise.all([
       this.prisma.conversation.count({ where: { ...convWhere, createdAt: inRange } }),
       this.prisma.conversation.count({ where: { ...convWhere, lastInboundAt: inRange } }),
       this.prisma.message.count({ where: { aiGenerated: true, direction: 'outbound', createdAt: inRange, conversation: convWhere } }),
@@ -135,20 +172,40 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
       this.prisma.crmLead.count({ where: { createdAt: inRange, ...(q.industryId ? { company } : {}) } }),
       this.prisma.qualification.aggregate({ where: { qualifiedAt: inRange, conversation: convWhere }, _avg: { score: true }, _sum: { costUsd: true } }),
     ]);
-    const reasons = new Map<string, number>();
-    for (const e of escalated) {
-      const r = (e.escalationReason ?? '').split(/[:(.]/)[0]!.trim().slice(0, 60) || 'Other';
-      reasons.set(r, (reasons.get(r) ?? 0) + 1);
-    }
 
     // Funnel (activity in the range, by distinct lead)
-    const [leads, contacted, replied, qualified, won] = await Promise.all([
+    const funnelQuery = Promise.all([
       this.prisma.company.count({ where: { ...company, createdAt: inRange } }),
-      this.prisma.company.count({ where: { ...company, contacts: { some: { recipients: { some: { sentAt: inRange } } } } } }),
-      this.prisma.company.count({ where: { ...company, contacts: { some: { conversations: { some: { lastInboundAt: inRange } } } } } }),
+      // Counted from the activity side: in range there are far fewer sends and replies than leads.
+      this.distinctCompanies(Prisma.sql`campaign_recipients a`, Prisma.sql`a.sent_at`, start, end, q.industryId),
+      this.distinctCompanies(Prisma.sql`conversations a`, Prisma.sql`a.last_inbound_at`, start, end, q.industryId),
       this.prisma.company.count({ where: { ...company, crmLeads: { some: { createdAt: inRange } } } }),
       this.prisma.company.count({ where: { ...company, crmLeads: { some: { stage: 'won', updatedAt: inRange } } } }),
     ]);
+
+    // The three groups run side by side: each is a few large scans (P6).
+    const [outcomeRows, [conversations, engaged, aiReplies, escalated, handovers, qAgg], [leads, contacted, replied, qualified, won]] = await Promise.all([outcomeQuery, croQuery, funnelQuery]);
+    const outcomes = (ch: 'email' | 'whatsapp') => {
+      const row = show(ch) ? outcomeRows.find((r) => r.channel === ch) : undefined;
+      const n = (v: bigint | undefined) => Number(v ?? 0);
+      return { sent: n(row?.sent), delivered: n(row?.delivered), opened: n(row?.opened), clicked: n(row?.clicked), replied: n(row?.replied), bounced: n(row?.bounced), complained: n(row?.complained), unsubscribed: n(row?.unsubscribed), read: n(row?.read), failed: n(row?.failed) };
+    };
+    const e = outcomes('email');
+    const [eSent, eDelivered, eOpened, eClicked, eReplied, eBounced, eComplained, eUnsub] = [e.sent, e.delivered, e.opened, e.clicked, e.replied, e.bounced, e.complained, e.unsubscribed];
+
+    // WhatsApp
+    const w = outcomes('whatsapp');
+    const [wSent, wDelivered, wRead, wReplied, wFailed] = [w.sent, w.delivered, w.read, w.replied, w.failed];
+    const wOptOut = show('whatsapp') ? await this.prisma.suppressionEntry.count({ where: { channel: 'whatsapp', reason: 'stop_keyword', createdAt: inRange } }) : 0;
+    const channelSettings = await this.prisma.sendingSettings.findUnique({ where: { id: 1 }, select: { defaultWaNumberId: true } });
+    const waNumber = channelSettings?.defaultWaNumberId ? await this.prisma.waNumber.findUnique({ where: { id: channelSettings.defaultWaNumberId }, select: { qualityRating: true } }) : null;
+
+    const reasons = new Map<string, number>();
+    for (const conv of escalated) {
+      const r = (conv.escalationReason ?? '').split(/[:(.]/)[0]!.trim().slice(0, 60) || 'Other';
+      reasons.set(r, (reasons.get(r) ?? 0) + 1);
+    }
+
 
     // Automation
     const runs = await this.prisma.automationRun.groupBy({ by: ['status'], where: { createdAt: inRange }, _count: { _all: true } });
@@ -223,7 +280,11 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
 
   // ── Daily series ─────────────────────────────────────────────────────────
 
-  async series(q: AnalyticsQuery): Promise<AnalyticsSeries> {
+  series(q: AnalyticsQuery): Promise<AnalyticsSeries> {
+    return this.cached('series', q, () => this.computeSeries(q));
+  }
+
+  private async computeSeries(q: AnalyticsQuery): Promise<AnalyticsSeries> {
     const { tz } = await this.range(q);
     const days = daysBetween(q.from, q.to);
     const today = localToday(tz);

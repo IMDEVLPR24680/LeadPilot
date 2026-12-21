@@ -35,6 +35,12 @@ export class AutomationQueue implements OnModuleDestroy {
     await this.queue.add('run', { runId }, { jobId: `run-${runId}-${key}`, delay: delayMs });
   }
 
+  /** First jobs for many new runs in one round trip. */
+  async addMany(runIds: string[]): Promise<void> {
+    if (!runIds.length) return;
+    await this.queue.addBulk(runIds.map((runId) => ({ name: 'run', data: { runId }, opts: { ...AUTOMATION_JOB_OPTIONS, jobId: `run-${runId}-first` } })));
+  }
+
   async onModuleDestroy(): Promise<void> {
     await this._queue?.close().catch(() => undefined);
     await this.connection?.quit().catch(() => undefined);

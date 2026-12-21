@@ -13,6 +13,7 @@ from agents.categorise import (
     build_categoriser,
 )
 from agents.cro import CroRequest, CroResponse, InvalidAgentOutputError, build_cro_agent
+from agents.observability import setup as setup_observability
 from agents.personalise import PersonaliseRequest, PersonaliseResult, build_personaliser
 from agents.settings import get_settings
 
@@ -28,6 +29,7 @@ class Health(BaseModel):
 
 
 app = FastAPI(title="LeadPilot Agents", version=__version__, docs_url="/docs", redoc_url=None)
+setup_observability(app, "agents")
 
 
 @app.get("/health", response_model=Health)

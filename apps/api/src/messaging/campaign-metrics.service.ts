@@ -28,19 +28,22 @@ export class CampaignMetricsService {
   ) {}
 
   async stats(campaignId: string): Promise<CampaignStats> {
-    const where = { campaignId };
-    const [byStatus, sent, delivered, read, opened, clicked, replied, bounced, complained, unsubscribed] = await Promise.all([
-      this.prisma.campaignRecipient.groupBy({ by: ['status'], where, _count: { _all: true } }),
-      this.prisma.campaignRecipient.count({ where: { ...where, sentAt: { not: null } } }),
-      this.prisma.campaignRecipient.count({ where: { ...where, deliveredAt: { not: null } } }),
-      this.prisma.campaignRecipient.count({ where: { ...where, readAt: { not: null } } }),
-      this.prisma.campaignRecipient.count({ where: { ...where, openedAt: { not: null } } }),
-      this.prisma.campaignRecipient.count({ where: { ...where, clickedAt: { not: null } } }),
-      this.prisma.campaignRecipient.count({ where: { ...where, repliedAt: { not: null } } }),
-      this.prisma.campaignRecipient.count({ where: { ...where, bounced: true } }),
-      this.prisma.campaignRecipient.count({ where: { ...where, complained: true } }),
-      this.prisma.campaignRecipient.count({ where: { ...where, unsubscribed: true } }),
-    ]);
+    // One pass over the campaign's recipients (P6: ten separate counts per campaign made the
+    // campaign list slow at 100k-recipient campaigns).
+    const rows = await this.prisma.$queryRaw<
+      { status: string; total: bigint; sent: bigint; delivered: bigint; read: bigint; opened: bigint; clicked: bigint; replied: bigint; bounced: bigint; complained: bigint; unsubscribed: bigint }[]
+    >`
+      SELECT status::text AS status, COUNT(*) AS total,
+             COUNT(sent_at) AS sent, COUNT(delivered_at) AS delivered, COUNT(read_at) AS read,
+             COUNT(opened_at) AS opened, COUNT(clicked_at) AS clicked, COUNT(replied_at) AS replied,
+             COUNT(*) FILTER (WHERE bounced) AS bounced, COUNT(*) FILTER (WHERE complained) AS complained,
+             COUNT(*) FILTER (WHERE unsubscribed) AS unsubscribed
+      FROM campaign_recipients WHERE campaign_id = ${campaignId}::uuid GROUP BY status`;
+    const sum = (k: Exclude<keyof (typeof rows)[number], 'status'>) => rows.reduce((a, r) => a + Number(r[k]), 0);
+    const byStatus = rows.map((r) => ({ status: r.status, _count: { _all: Number(r.total) } }));
+    const [sent, delivered, read, opened, clicked, replied, bounced, complained, unsubscribed] = (
+      ['sent', 'delivered', 'read', 'opened', 'clicked', 'replied', 'bounced', 'complained', 'unsubscribed'] as const
+    ).map(sum) as [number, number, number, number, number, number, number, number, number];
     const n = (status: string) => byStatus.find((b) => b.status === status)?._count._all ?? 0;
     const total = byStatus.reduce((a, b) => a + b._count._all, 0);
     return {

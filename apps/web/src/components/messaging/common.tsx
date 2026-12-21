@@ -23,6 +23,7 @@ export function ChannelBadge({ channel }: { channel: SendChannel }) {
 
 const CAMPAIGN_VARIANT: Record<CampaignStatusValue, 'default' | 'secondary' | 'success' | 'warning' | 'destructive'> = {
   draft: 'secondary',
+  launching: 'default',
   scheduled: 'default',
   running: 'success',
   paused: 'warning',

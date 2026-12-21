@@ -31,7 +31,7 @@ flowchart LR
    |---|---|---|
    | Event rules | the event id | once per event |
    | No reply for X days | conversation id + time of our last message | once per message we sent that got no reply; a new message from us starts a new wait |
-   | Schedule (cron) | tick time + company id | once per lead per tick, at most 500 leads per tick |
+   | Schedule (cron) | tick time + company id | once per lead per tick; a tick continues over later minutes until every matching lead is reached |
 
    Leads that don't match the conditions get no run, so the log only shows rules that acted or tried to act.
 3. **The worker executes runs.** It checks the kill switch, the rule (still on?) and the conditions again, then does the actions in order and records what each did (done, skipped plus reason, or dry run).
@@ -124,6 +124,7 @@ Every automated message checks, in this order:
 ## Known limits
 
 - The outbox write is not in the same transaction as the change (see above).
-- Time rules handle at most 500 leads per tick; the rest wait for the next tick, so a "daily" rule over a huge segment takes several days to reach everyone. Phase 6 (1M leads) will batch this properly.
+- A time rule works through its leads in pages, for up to 45 s a minute, and continues where it stopped (P6). Load test: 93,424 leads in 172 s. A tick that arrives while the previous one is still running is skipped, not queued.
+- Runs are created a page at a time (conditions checked 16 at a time, one insert, one queue call). The no-reply sweep made 89,952 runs in 27 s over 107k conversations ([results](load-test-results.md)).
 - Conditions are one level (all / any), no nested groups.
 - Email open tracking is unreliable by nature; rules on opens will fire for some people who never read the email.

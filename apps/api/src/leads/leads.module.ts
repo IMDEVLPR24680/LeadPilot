@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Header, HttpCode, Module, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, Module, Param, ParseUUIDPipe, Patch, Post, Query, StreamableFile } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import {
   bulkLeadsSchema,
@@ -48,7 +48,7 @@ export class LeadsController {
   @Header('Content-Type', 'text/csv; charset=utf-8')
   @Header('Content-Disposition', 'attachment; filename="leads.csv"')
   async export(@CurrentUser() user: AuthUser, @Query(new ZodPipe(exportLeadsQuerySchema)) q: z.infer<typeof exportLeadsQuerySchema>) {
-    return this.importer.exportCsv(await this.leads.listAll(user, q, EXPORT_LIMIT));
+    return new StreamableFile(this.importer.exportCsv(this.leads.exportPages(user, q, EXPORT_LIMIT)));
   }
 
   @Post('import')

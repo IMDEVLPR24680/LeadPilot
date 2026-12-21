@@ -18,7 +18,11 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
 FROM deps AS build
 # Next bakes rewrites in at build time: this is where the web server proxies /api/v1.
 ARG API_INTERNAL_URL=http://api:4000
-ENV API_INTERNAL_URL=$API_INTERNAL_URL NEXT_OUTPUT=standalone
+# Browser error reporting (optional) is also fixed at build time; the DSN is public by design.
+ARG NEXT_PUBLIC_SENTRY_DSN=
+ARG NEXT_PUBLIC_DEPLOY_ENV=dev
+ENV API_INTERNAL_URL=$API_INTERNAL_URL NEXT_OUTPUT=standalone \
+    NEXT_PUBLIC_SENTRY_DSN=$NEXT_PUBLIC_SENTRY_DSN NEXT_PUBLIC_DEPLOY_ENV=$NEXT_PUBLIC_DEPLOY_ENV
 COPY packages/shared packages/shared
 COPY apps/web apps/web
 RUN pnpm --filter "@leadpilot/web..." build

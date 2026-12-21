@@ -339,15 +339,28 @@ model Company {
   crmLeads CrmLead[]
 
   @@index([industryId, status])
+  /// Analytics: new leads per industry in a date range
+  @@index([industryId, createdAt])
   @@index([domain])
   @@index([city, country])
   @@index([emailHash])
   @@index([phoneHash])
   @@index([status, collectedAt])
+  /// The lead table's default sort (newest first) without a filter
+  @@index([collectedAt])
+  /// The lead table's other sort orders
+  @@index([normalizedName])
+  @@index([industryConfidence])
+  /// Review queue: status=review, lowest confidence first with blanks on top (created NULLS FIRST in SQL)
+  @@index([status, industryConfidence, id], map: "companies_status_confidence_idx")
   @@index([sourceId])
   @@index([tags], type: Gin)
   @@index([createdAt])
   @@index([retentionUntil])
+  /// Substring search on the lead table (pg_trgm, P6)
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "companies_name_trgm_idx")
+  @@index([domain(ops: raw("gin_trgm_ops"))], type: Gin, map: "companies_domain_trgm_idx")
+  @@index([city(ops: raw("gin_trgm_ops"))], type: Gin, map: "companies_city_trgm_idx")
   @@map("companies")
 }
 
@@ -521,6 +534,8 @@ model Campaign {
 
 enum CampaignStatus {
   draft
+  /// Large audiences: the worker is building the recipient list (P6)
+  launching
   scheduled
   running
   paused
@@ -737,6 +752,9 @@ model AutomationRule {
   lastRunAt      DateTime?   @map("last_run_at")
   /// Time rules: the last cron tick that was handled
   lastFiredAt    DateTime?   @map("last_fired_at")
+  /// Time rules: the tick still being worked through, and the last company id reached
+  pendingTick    DateTime?   @map("pending_tick")
+  pendingCursor  String?     @map("pending_cursor") @db.Uuid
   createdAt      DateTime    @default(now()) @map("created_at")
   updatedAt      DateTime    @updatedAt @map("updated_at")
 
@@ -832,8 +850,9 @@ enum TriggerType {
 }
 
 /// Append-only: UPDATE and DELETE are blocked by a trigger (prisma/sql/001_audit_append_only.sql).
+/// Partitioned by month on created_at (P6, migration 20261220090000); the key includes it.
 model AuditLog {
-  id         BigInt    @id @default(autoincrement())
+  id         BigInt    @default(autoincrement())
   actorType  ActorType @map("actor_type")
   actorId    String?   @map("actor_id")
   action     String
@@ -845,6 +864,7 @@ model AuditLog {
   requestId  String?   @map("request_id")
   createdAt  DateTime  @default(now()) @map("created_at")
 
+  @@id([id, createdAt])
   @@index([entity, entityId])
   @@index([actorId, createdAt])
   @@index([action, createdAt])

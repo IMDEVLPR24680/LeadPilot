@@ -72,14 +72,14 @@ export class AutomationService {
     };
     await this.validate(merged);
     // A changed schedule starts from now, not from old ticks.
-    await this.prisma.automationRule.update({ where: { id }, data: { ...this.data(merged), ...(input.trigger ? { lastFiredAt: new Date() } : {}) } });
+    await this.prisma.automationRule.update({ where: { id }, data: { ...this.data(merged), ...(input.trigger ? { lastFiredAt: new Date(), pendingTick: null, pendingCursor: null } : {}) } });
     return this.get(id);
   }
 
   async setActive(id: string, active: boolean): Promise<AutomationRuleItem> {
     const row = await this.row(id);
     if (active) this.parsedOrThrow(row);
-    await this.prisma.automationRule.update({ where: { id }, data: { active, ...(active ? { lastFiredAt: new Date() } : {}) } });
+    await this.prisma.automationRule.update({ where: { id }, data: { active, pendingTick: null, pendingCursor: null, ...(active ? { lastFiredAt: new Date() } : {}) } });
     return this.get(id);
   }
 

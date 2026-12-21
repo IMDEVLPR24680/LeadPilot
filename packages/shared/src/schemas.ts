@@ -38,6 +38,8 @@ export interface Paginated<T> {
   total: number;
   page: number;
   pageSize: number;
+  /** True when `total` stopped counting at a cap (lead list: 10,000); narrow with filters. */
+  totalCapped?: boolean;
 }
 
 // ── Auth ─────────────────────────────────────────────────────────────────────
@@ -179,6 +181,12 @@ export const securitySettingsSchema = z.object({
   require2faRoles: z.array(z.string()),
   /** Leads not contacted or qualified are deleted this many days after collection. */
   leadRetentionDays: z.number().int().min(30).max(3650),
+  /** Audit log rows older than this are dropped, a month at a time (P6). */
+  auditRetentionMonths: z.number().int().min(12).max(120),
+  /** Raw provider webhook payloads (SES, Meta) older than this are deleted. */
+  webhookRetentionDays: z.number().int().min(30).max(3650),
+  /** Automation outbox rows, once read, are deleted after this many days. */
+  automationEventRetentionDays: z.number().int().min(7).max(365),
 });
 export type SecuritySettings = z.infer<typeof securitySettingsSchema>;
 
@@ -189,6 +197,9 @@ export const DEFAULT_SECURITY_SETTINGS: SecuritySettings = {
   lockoutMinutes: 15,
   require2faRoles: ['super_admin', 'admin'],
   leadRetentionDays: 730,
+  auditRetentionMonths: 24,
+  webhookRetentionDays: 90,
+  automationEventRetentionDays: 30,
 };
 
 export const auditQuerySchema = z.object({

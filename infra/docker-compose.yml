@@ -55,6 +55,8 @@ services:
   postgres:
     image: postgres:17-alpine
     profiles: [deps, app]
+    # Parallel queries over large tables (load tests at 1M leads) need more than Docker's 64 MB default.
+    shm_size: 512mb
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-leadpilot}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-leadpilot_dev}
@@ -107,6 +109,8 @@ services:
       LOG_PRETTY: "false"
       # The send queue and dispatcher run in api-worker, not in the web-facing API.
       RUN_WORKERS: "false"
+      # Webhook events are stored here and applied by api-worker.
+      WEBHOOK_APPLY: queue
     ports: ["127.0.0.1:4000:4000"]
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -123,6 +127,7 @@ services:
       <<: *app-env
       LOG_PRETTY: "false"
       RUN_WORKERS: "true"
+      WEBHOOK_APPLY: queue
       # The API container owns the extraction scheduler.
       SCHEDULER_ENABLED: "false"
     healthcheck: { disable: true }

@@ -19,6 +19,7 @@ import { PrismaClient } from '@prisma/client';
 import request from 'supertest';
 import { FieldCrypto } from '../src/common/crypto/field-crypto';
 import { getEnv } from '../src/config/env';
+import { CampaignsService } from '../src/messaging/campaigns.service';
 import { DispatcherService } from '../src/messaging/dispatcher.service';
 import { MockEmailProvider } from '../src/messaging/providers/email.provider';
 import { metaSignature, MockWhatsappProvider } from '../src/messaging/providers/whatsapp.provider';
@@ -309,6 +310,65 @@ describe('auto-pause', () => {
   });
 });
 
+describe('large audiences', () => {
+  const campaigns = () => app.get(CampaignsService);
+  const create = async (name: string) => {
+    const res = await admin.send('post', '/campaigns', {
+      name: `${name} ${run}`,
+      channel: 'email',
+      templateId: emailTemplateId,
+      audience: { cities: [CITY], statuses: ['new', 'active', 'contacted'], minConfidence: 0, excludeContactedDays: 0 },
+      throttle: { perMinute: 60, perDay: 1000 },
+      sendingDomainId: domainId,
+    });
+    expect(res.status).toBe(201);
+    return res.body.id as string;
+  };
+  // Every audience here counts as "large": the worker builds it.
+  beforeAll(() => (campaigns().inlineLaunchMax = 0));
+  afterAll(() => (campaigns().inlineLaunchMax = 5_000));
+
+  it('launch returns at once and the worker builds the list', async () => {
+    const id = await create('Big');
+    const launched = await admin.send('post', `/campaigns/${id}/launch`);
+    expect(launched.status).toBe(200);
+    expect(launched.body.status).toBe('launching');
+    expect(await prisma.campaignRecipient.count({ where: { campaignId: id } })).toBe(0);
+    // Not a draft any more: a second launch is refused, and pause isn't possible yet.
+    expect((await admin.send('post', `/campaigns/${id}/launch`)).status).toBe(409);
+    expect((await admin.send('post', `/campaigns/${id}/pause`)).status).toBe(409);
+
+    expect(await campaigns().buildLaunching()).toBeGreaterThanOrEqual(1);
+    const c = (await admin.get(`/campaigns/${id}`)).body;
+    expect(c.status).toBe('running');
+    expect(c.stats.pending).toBeGreaterThan(0);
+    expect((await admin.send('post', `/campaigns/${id}/cancel`)).status).toBe(200);
+  });
+
+  it('a campaign cancelled while its list is built stays cancelled, and sends nothing', async () => {
+    const id = await create('Cancelled');
+    expect((await admin.send('post', `/campaigns/${id}/launch`)).body.status).toBe('launching');
+    expect((await admin.send('post', `/campaigns/${id}/cancel`)).body.status).toBe('cancelled');
+    await campaigns().buildLaunching();
+    expect((await prisma.campaign.findUniqueOrThrow({ where: { id } })).status).toBe('cancelled');
+    expect(await prisma.campaignRecipient.count({ where: { campaignId: id, status: { in: ['pending', 'queued'] } } })).toBe(0);
+  });
+
+  it('a list that cannot be built goes back to draft with the reason', async () => {
+    const id = await create('Empty');
+    expect((await admin.send('post', `/campaigns/${id}/launch`)).body.status).toBe('launching');
+    // Before the worker gets to it, nobody in the audience can be reached any more.
+    await prisma.campaign.update({ where: { id }, data: { audience: { cities: [`Nowhere ${run}`], statuses: ['new'], excludeContactedDays: 0 } } });
+    await campaigns().buildLaunching();
+    const c = (await admin.get(`/campaigns/${id}`)).body;
+    expect(c.status).toBe('draft');
+    expect(c.pausedReason).toMatch(/Launch failed: Nobody in this audience/);
+    const notes = await admin.get('/notifications');
+    expect(notes.body.items.some((n: { type: string; link: string }) => n.type === 'campaign_launch_failed' && n.link === `/campaigns/${id}`)).toBe(true);
+    await admin.send('delete', `/campaigns/${id}`);
+  });
+});
+
 describe('WhatsApp', () => {
   let contactId: string;
   let conversationId: string;
@@ -472,5 +532,23 @@ describe('suppression API', () => {
     expect((await viewer.get('/suppression')).status).toBe(200);
     expect((await viewer.send('post', '/suppression', { value: 'x@example.org' })).status).toBe(403);
     expect((await admin.send('post', '/suppression', { value: 'not-an-address' })).status).toBe(400);
+  });
+});
+
+describe('erasure of a contacted person', () => {
+  it('deletes their conversations, CRM leads and recipient rows, and suppresses them', async () => {
+    const conv = await prisma.conversation.findFirstOrThrow({ where: { channel: 'email', contact: { email: { not: null }, company: { city: CITY } } }, include: { contact: true } });
+    const contactId = conv.contactId;
+    const email = conv.contact.email!;
+    expect(await prisma.campaignRecipient.count({ where: { contactId } })).toBeGreaterThan(0);
+    const res = await admin.send('post', '/privacy/erase', { email });
+    expect(res.status).toBeLessThan(300);
+    expect(res.body).toMatchObject({ contactsDeleted: 1, suppressed: 1 });
+    expect(res.body.conversationsDeleted).toBeGreaterThanOrEqual(1);
+    expect(await prisma.contact.count({ where: { id: contactId } })).toBe(0);
+    expect(await prisma.conversation.count({ where: { contactId } })).toBe(0);
+    expect(await prisma.message.count({ where: { conversationId: conv.id } })).toBe(0);
+    expect(await prisma.campaignRecipient.count({ where: { contactId } })).toBe(0);
+    expect(await prisma.suppressionEntry.count({ where: { valueHash: crypto.blindIndex(email), reason: 'dsr_delete' } })).toBe(1);
   });
 });

@@ -2,6 +2,15 @@ import type { NextConfig } from 'next';
 
 const apiInternal = process.env.API_INTERNAL_URL ?? 'http://localhost:4000';
 
+// Browser error reports go straight to Sentry's ingest host, so the CSP must allow it.
+const sentryOrigin = (() => {
+  try {
+    return process.env.NEXT_PUBLIC_SENTRY_DSN ? new URL(process.env.NEXT_PUBLIC_SENTRY_DSN).origin : '';
+  } catch {
+    return '';
+  }
+})();
+
 const securityHeaders = [
   { key: 'X-Frame-Options', value: 'DENY' },
   { key: 'X-Content-Type-Options', value: 'nosniff' },
@@ -15,7 +24,7 @@ const securityHeaders = [
       "style-src 'self' 'unsafe-inline'",
       // Next.js needs inline scripts for hydration; tighten with nonces in P6.
       `script-src 'self' 'unsafe-inline'${process.env.NODE_ENV === 'development' ? " 'unsafe-eval'" : ''}`,
-      "connect-src 'self'",
+      `connect-src 'self'${sentryOrigin ? ` ${sentryOrigin}` : ''}`,
       "frame-ancestors 'none'",
       "base-uri 'self'",
       "form-action 'self'",

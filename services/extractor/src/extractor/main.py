@@ -6,6 +6,7 @@ from fastapi import FastAPI, Header, HTTPException, status
 from pydantic import BaseModel
 
 from extractor import __version__
+from extractor.observability import setup as setup_observability
 from extractor.settings import get_settings
 
 
@@ -23,6 +24,7 @@ class Accepted(BaseModel):
 
 
 app = FastAPI(title="LeadPilot Extractor", version=__version__, docs_url="/docs", redoc_url=None)
+setup_observability(app, "extractor")
 
 
 @app.get("/health", response_model=Health)

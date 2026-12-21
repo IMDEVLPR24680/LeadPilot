@@ -1,3 +1,4 @@
+import './observability/instrument-worker';
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { Logger } from 'nestjs-pino';
@@ -13,6 +14,11 @@ async function bootstrap(): Promise<void> {
   const app = await NestFactory.createApplicationContext(AppModule, { bufferLogs: true });
   app.useLogger(app.get(Logger));
   app.enableShutdownHooks();
+  const { getEnv } = await import('./config/env');
+  const { BASE_PRISMA } = await import('./prisma/prisma.module');
+  const { registerWorkerGauges, startMetricsServer } = await import('./observability/metrics');
+  registerWorkerGauges(app.get(BASE_PRISMA));
+  startMetricsServer(getEnv().METRICS_PORT);
   app.get(Logger).log('Worker started');
 }
 
